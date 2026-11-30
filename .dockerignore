@@ -29,5 +29,6 @@ compose*.yaml
 report-integration.xml
 requirements-dev.txt
 pyproject.toml
+k8s
 pipeline
 scripts
