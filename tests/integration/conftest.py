@@ -21,12 +21,29 @@ COMPOSE = ["docker", "compose", "-f", "compose.yaml", "-f", "compose.test.yaml"]
 
 
 def container_env(name: str) -> str:
-    return subprocess.run(
-        [*COMPOSE, "exec", "-T", "db", "printenv", name],
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout.strip()
+    """Variable d'environnement du conteneur de la base (identifiants de l'utilisateur applicatif).
+
+    Sans Docker ou sans base démarrée, le test échoue avec un message qui dit quoi faire.
+    Échec plutôt que pytest.skip : en CI, des tests d'intégration sautés en silence
+    laisseraient passer une base absente pour une base valide.
+    """
+    command = [*COMPOSE, "exec", "-T", "db", "printenv", name]
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, timeout=60)
+    except FileNotFoundError:
+        pytest.fail(
+            "Docker est introuvable : installez-le ou lancez Docker Desktop.", pytrace=False
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail("Docker ne répond pas (60 s) : vérifiez que le démon tourne.", pytrace=False)
+    if result.returncode != 0 or not result.stdout.strip():
+        pytest.fail(
+            f"Impossible de lire {name} dans le conteneur de la base : est-elle démarrée ?"
+            f" Lancer « make db-up » (ou « make test-int », qui la démarre).\n"
+            f"docker compose : {result.stderr.strip() or 'variable vide'}",
+            pytrace=False,
+        )
+    return result.stdout.strip()
 
 
 @pytest.fixture(scope="session")
