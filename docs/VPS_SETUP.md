@@ -68,7 +68,7 @@ En dernier recours (volume incohérent) : `docker compose down -v && up -d`, san
 
 ### 3.3 Gateway LLM
 
-- Pas de conteneur Ollama sur le VPS : la gateway appelle l'Ollama du PC par le tailnet (`OLLAMA_URL=http://100.64.0.1:11434`, modèle `qwen2.5-coder:7b`). PC éteint → OpenRouter en mode `auto`, 503 en mode `ollama`.
+- Pas de conteneur Ollama sur le VPS : la gateway appelle l'Ollama du PC par le tailnet (`OLLAMA_URL=http://100.64.0.1:11434`, modèle `qwen2.5:7b`, version instruct : le même qu'OpenRouter, mieux adapté que la variante « coder » pour commenter des chiffres en français). PC éteint → OpenRouter en mode `auto`, 503 en mode `ollama`.
 - Côté PC, Ollama n'écoute que sur `127.0.0.1` et est exposé au tailnet par `tailscale serve --tcp 11434`. Les ACL Headscale n'ouvrent au VPS que le port 11434 du PC.
 - Clé OpenRouter : `secret/ai-jobs/<env>/llm`, champ `OPENROUTER_API_KEY`, rendue dans `.env` par bao-agent (policies `ai-jobs-<env>-read`, déjà sur `<env>/*`).
 - Réseau `llm` partagé avec l'app seule : ni la base ni les conteneurs du réseau NPM ne joignent la gateway. La gateway ne relaie que les champs de génération courants et plafonne `max_tokens` (`LLM_MAX_TOKENS`, 1024 par défaut) : la clé ne peut servir ni à un autre modèle ni à des réponses sans limite.

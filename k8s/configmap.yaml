@@ -16,4 +16,4 @@ data:
   # est fournie) ou l'assistant IA est affiché indisponible, le dashboard fonctionne quand même.
   # Le VPS remplace cette valeur par l'Ollama du PC sur le tailnet (deploy/k8s/kustomization.yaml).
   OLLAMA_URL: ""
-  OLLAMA_MODEL: qwen2.5-coder:7b
+  OLLAMA_MODEL: qwen2.5:7b
