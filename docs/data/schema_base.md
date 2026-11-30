@@ -1,6 +1,6 @@
 # Schéma de la base — MySQL 8.4
 
-Modèle de la base qui alimente le dashboard (issues #14 et #15). Les tables correspondent exactement aux fichiers produits par `pipeline/cleaning.py` (voir le [journal de nettoyage](journal_nettoyage.md)) ; le script SQL de création est [`database/scripts_initialisation/01_schema.sql`](../../database/scripts_initialisation/01_schema.sql) (#16).
+Modèle de la base qui alimente le dashboard (issues #14 et #15). Les tables correspondent exactement aux fichiers produits par `pipeline/cleaning.py` (voir le [journal de nettoyage](journal_nettoyage.md)) ; le script SQL de création est [`database/scripts_initialisation/01_schema.sql`](../../database/scripts_initialisation/01_schema.sql) (#16), et l'import des données est décrit dans [import_base.md](import_base.md) (#17).
 
 ## 1. Modèle conceptuel (MCD)
 
