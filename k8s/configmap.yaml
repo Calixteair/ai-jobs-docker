@@ -1,0 +1,18 @@
+# Paramètres non secrets, l'équivalent de la partie « config » du .env de Compose.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ai-jobs-config
+  namespace: ai-jobs
+data:
+  MYSQL_DATABASE: ai_jobs
+  # Nom du Service de la base (db-service.yaml), résolu par le DNS du cluster : jamais d'IP
+  DB_HOST: mysql
+  DB_PORT: "3306"
+  # Nom du Service de la gateway (gateway-service.yaml)
+  LLM_GATEWAY_URL: http://gateway:8000
+  # Ollama du PC de Calixteair sur le tailnet (joignable depuis le VPS seulement). Ailleurs, la
+  # gateway passe à OpenRouter (si une clé est fournie) ou l'assistant IA est affiché indisponible :
+  # le dashboard fonctionne quand même. Pas de pod Ollama dans le cluster (5 Go d'image).
+  OLLAMA_URL: http://100.64.0.1:11434
+  OLLAMA_MODEL: qwen2.5-coder:7b
