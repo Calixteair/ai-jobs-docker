@@ -1,0 +1,33 @@
+# Overlay VPS des manifests k8s/ : les Secrets pédagogiques sont retirés, deploy.sh crée les vrais
+# à partir d'OpenBao (/run/ai-jobs/.env, rendu par bao-agent pour la prod Compose). Les images
+# (Harbor, tag immuable) sont fixées par deploy.sh.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../k8s
+  - pv.yaml
+patches:
+  # PVC lié au PV à chemin fixe (pv.yaml) au lieu d'un volume créé par local-path
+  - patch: |-
+      apiVersion: v1
+      kind: PersistentVolumeClaim
+      metadata:
+        name: mysql-data
+        namespace: ai-jobs
+      spec:
+        storageClassName: ""
+        volumeName: mysql-data-vps
+  - patch: |-
+      $patch: delete
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: ai-jobs-db
+        namespace: ai-jobs
+  - patch: |-
+      $patch: delete
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: ai-jobs-llm
+        namespace: ai-jobs

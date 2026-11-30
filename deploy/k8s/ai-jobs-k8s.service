@@ -1,0 +1,19 @@
+# Relance du cluster Kind de la seconde prod. dockerd tourne en --restart=false : rien ne repart
+# seul, vps-stacks.service relance les stacks Compose, puis cette unité relance le nœud Kind
+# (après NPM, dont il rejoint le réseau). Installée dans /etc/systemd/system/ (docs/VPS_SETUP.md §5).
+[Unit]
+Description=Cluster Kind ai-jobs-k8s (seconde prod ai-jobs)
+After=docker.service vps-stacks.service
+Requires=docker.service
+PartOf=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/docker start ai-jobs-k8s-control-plane
+# Le nœud (systemd) arrête kubelet puis les pods : laisser à MySQL le temps de s'éteindre proprement
+ExecStop=/usr/bin/docker stop -t 120 ai-jobs-k8s-control-plane
+TimeoutStopSec=150
+
+[Install]
+WantedBy=docker.service

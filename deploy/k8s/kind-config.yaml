@@ -1,0 +1,19 @@
+# Cluster Kind de la seconde prod sur le VPS (conteneur Docker « ai-jobs-k8s-control-plane »).
+# Créé par deploy.sh. Aucun port publié : NPM joint le NodePort 30851 du nœud par le réseau Docker
+# nginx-reverse-proxy, et l'API Kubernetes n'écoute que sur 127.0.0.1 (kubectl du VPS seulement).
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: ai-jobs-k8s
+networking:
+  apiServerAddress: "127.0.0.1"
+nodes:
+  - role: control-plane
+    extraMounts:
+      # Données MySQL hors du nœud (PV mysql-data-vps, pv.yaml) : elles survivent à la recréation
+      # du cluster et sont sauvegardées avec /home (vps-backup.sh)
+      - hostPath: /home/calixteair/docker/projects/ai-jobs-k8s/data
+        containerPath: /var/lib/ai-jobs-data
+      # Images du nœud (~3 Go, rechargées par deploy.sh) hors du volume Docker anonyme de Kind :
+      # /var/lib/ai-jobs-k8s n'est pas dans le périmètre de la sauvegarde, contrairement aux volumes
+      - hostPath: /var/lib/ai-jobs-k8s/containerd
+        containerPath: /var/lib/containerd
