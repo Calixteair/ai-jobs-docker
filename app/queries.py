@@ -127,3 +127,153 @@ def kpis(conn: Connection, filters: Filters) -> pd.DataFrame:
     result = pd.read_sql(prepare(KPI_SQL.format(where=where), params), conn)
     # Types fixes quel que soit le résultat (une moyenne vide arrive en None)
     return result.astype({"nb_offres": "int64"} | dict.fromkeys(KPI_COLUMNS[1:], "float64"))
+
+
+# --------------------------------------------------------------------------- #
+# Graphiques — issue #26 (une fonction par graphique, toutes filtrables)
+# --------------------------------------------------------------------------- #
+# Requêtes de référence, validées contre pandas : database/requetes/ (#18). Ici, elles
+# reçoivent la clause WHERE des filtres et ne sont pas arrondies (l'arrondi relève de
+# l'affichage). Les fragments insérés par f-string (colonnes, tri) sont des constantes
+# du module, jamais des valeurs venant de l'utilisateur.
+
+
+def _salary_stats_sql(column: str, label: str, order_by: str, extra: str = "") -> str:
+    """Effectif, moyenne, médiane, min et max des salaires par valeur de `column`.
+
+    Médiane par fonctions de fenêtre, rangs du milieu par groupe (même formule que KPI_SQL).
+    Le marqueur {where} est rempli à l'exécution par la clause des filtres.
+    """
+    return f"""
+WITH classement AS (
+    SELECT
+        {column} AS {label},{extra}
+        CAST(annual_salary_usd AS DOUBLE) AS salaire,
+        ROW_NUMBER() OVER (PARTITION BY {column} ORDER BY annual_salary_usd) AS rang,
+        COUNT(*)     OVER (PARTITION BY {column})                            AS effectif
+    FROM jobs
+    {{where}}
+)
+SELECT
+    {label},
+    COUNT(*)        AS nb_offres,
+    AVG(salaire)    AS salaire_moyen,
+    AVG(CASE WHEN 2 * rang BETWEEN effectif AND effectif + 2
+             THEN salaire END) AS salaire_median,
+    MIN(salaire)    AS salaire_min,
+    MAX(salaire)    AS salaire_max
+FROM classement
+GROUP BY {label}
+ORDER BY {order_by}
+"""
+
+
+SALARY_BY_JOB_SQL = _salary_stats_sql("job_title", "metier", "salaire_moyen DESC, metier")
+SALARY_BY_COUNTRY_SQL = _salary_stats_sql("country", "pays", "salaire_moyen DESC, pays")
+# Tri par experience_rank (Entry = 1 … Lead = 4) : l'ordre alphabétique ne suit pas la progression
+SALARY_BY_EXPERIENCE_SQL = _salary_stats_sql(
+    "experience_level", "niveau_experience", "MIN(experience_rank)", extra=" experience_rank,"
+)
+
+# Part en % : SUM(COUNT(*)) OVER () = total des offres filtrées (fenêtre sur le GROUP BY).
+# CAST en DOUBLE : une division de DECIMAL serait arrondie à 4 décimales par MySQL.
+REMOTE_WORK_SQL = """
+SELECT
+    remote_work                                                     AS mode_travail,
+    COUNT(*)                                                        AS nb_offres,
+    100 * CAST(COUNT(*) AS DOUBLE) / SUM(COUNT(*)) OVER ()          AS part_pct,
+    AVG(CAST(annual_salary_usd AS DOUBLE))                          AS salaire_moyen
+FROM jobs
+{where}
+GROUP BY remote_work
+ORDER BY nb_offres DESC, mode_travail
+"""
+
+# Les offres filtrées d'abord (CTE), puis leurs compétences par la table de liaison.
+# La part se calcule sur le nombre d'offres filtrées, pas sur les 1 500.
+TOP_SKILLS_SQL = """
+WITH offres AS (
+    SELECT job_id FROM jobs {where}
+)
+SELECT
+    s.name                                                              AS competence,
+    COUNT(*)                                                            AS nb_offres,
+    100 * CAST(COUNT(*) AS DOUBLE) / (SELECT COUNT(*) FROM offres)      AS part_offres_pct
+FROM offres AS o
+JOIN job_skills AS js ON js.job_id = o.job_id
+JOIN skills AS s ON s.skill_id = js.skill_id
+GROUP BY s.skill_id, s.name
+ORDER BY nb_offres DESC, competence
+LIMIT :limite
+"""
+
+SALARY_INT_COLUMNS = ["nb_offres", "salaire_min", "salaire_max"]
+
+
+def _read(
+    conn: Connection, sql: str, filters: Filters, int_columns: list[str], **extra
+) -> pd.DataFrame:
+    """Exécute une requête de graphique avec les filtres (et d'éventuels paramètres en plus)."""
+    where, params = where_clause(filters)
+    stmt = prepare(sql.format(where=where), params)
+    if extra:
+        stmt = stmt.bindparams(**extra)
+    result = pd.read_sql(stmt, conn)
+    return result.astype(dict.fromkeys(int_columns, "int64"))
+
+
+def salary_by_job(conn: Connection, filters: Filters) -> pd.DataFrame:
+    """Salaire par métier (barres horizontales), du mieux au moins payé.
+
+    Colonnes : metier, nb_offres, salaire_moyen, salaire_median, salaire_min, salaire_max.
+    """
+    return _read(conn, SALARY_BY_JOB_SQL, filters, SALARY_INT_COLUMNS)
+
+
+def salary_by_country(conn: Connection, filters: Filters) -> pd.DataFrame:
+    """Salaire par pays (barres ou carte), du mieux au moins payé. « Global » = sans pays (K6).
+
+    Colonnes : pays, nb_offres, salaire_moyen, salaire_median, salaire_min, salaire_max.
+    """
+    return _read(conn, SALARY_BY_COUNTRY_SQL, filters, SALARY_INT_COLUMNS)
+
+
+def salary_by_experience(conn: Connection, filters: Filters) -> pd.DataFrame:
+    """Salaire par niveau d'expérience (barres ou courbe), de Entry à Lead.
+
+    Colonnes : niveau_experience, nb_offres, salaire_moyen, salaire_median, salaire_min,
+    salaire_max.
+    """
+    return _read(conn, SALARY_BY_EXPERIENCE_SQL, filters, SALARY_INT_COLUMNS)
+
+
+def remote_work_distribution(conn: Connection, filters: Filters) -> pd.DataFrame:
+    """Répartition des offres par mode de travail (camembert), la plus fréquente d'abord.
+
+    Colonnes : mode_travail, nb_offres, part_pct (part des offres filtrées), salaire_moyen.
+    """
+    return _read(conn, REMOTE_WORK_SQL, filters, ["nb_offres"])
+
+
+def top_skills(conn: Connection, filters: Filters, limit: int = 15) -> pd.DataFrame:
+    """Compétences les plus demandées parmi les offres filtrées (barres horizontales).
+
+    Colonnes : competence, nb_offres, part_offres_pct (part des offres filtrées qui la
+    demandent). `limit` passe en paramètre lié, comme les filtres.
+    """
+    return _read(conn, TOP_SKILLS_SQL, filters, ["nb_offres"], limite=int(limit))
+
+
+def filter_options(conn: Connection) -> dict[str, list[str]]:
+    """Valeurs possibles de chaque filtre, lues dans la base (listes de choix du dashboard).
+
+    Clés : celles de FILTER_COLUMNS. Ordre alphabétique, sauf les niveaux d'expérience
+    (de Entry à Lead, par experience_rank) et les modes de travail (ordre de l'ENUM :
+    On-site, Hybrid, Fully Remote).
+    """
+    options = {}
+    for name, column in FILTER_COLUMNS.items():
+        order = "MIN(experience_rank)" if column == "experience_level" else column
+        sql = f"SELECT {column} AS valeur FROM jobs GROUP BY {column} ORDER BY {order}"
+        options[name] = [row.valeur for row in conn.execute(text(sql))]
+    return options
