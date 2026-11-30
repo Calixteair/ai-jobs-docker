@@ -60,7 +60,7 @@ services:
     environment:
       # PC (thinkpad) sur le tailnet ; Ollama n'y est joignable que depuis le VPS (ACL Headscale)
       OLLAMA_URL: http://100.64.0.1:11434
-      OLLAMA_MODEL: qwen2.5-coder:7b
+      OLLAMA_MODEL: qwen2.5:7b
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
     networks:
       # Réseau partagé avec l'app seule : ni la base ni NPM ne peuvent consommer la clé OpenRouter
