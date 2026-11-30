@@ -80,6 +80,25 @@ def prepare(sql: str, params: dict[str, Iterable[str]]) -> TextClause:
     )
 
 
+# Emplacement de la clause des filtres dans les requêtes du module
+WHERE_MARKER = "{where}"
+
+
+def filtered_query(sql: str, filters: Filters) -> TextClause:
+    """Requête prête à exécuter : la clause des filtres à la place de WHERE_MARKER.
+
+    Remplacement explicite du marqueur (str.replace), et non str.format : les autres
+    accolades éventuelles du SQL (JSON, par exemple) restent intactes. Le marqueur doit
+    apparaître une seule fois, sinon la requête est refusée plutôt que mal filtrée.
+    Seule la clause construite par where_clause est insérée (noms de colonnes de la liste
+    fermée et marqueurs :nom) ; les valeurs des filtres restent des paramètres liés.
+    """
+    if sql.count(WHERE_MARKER) != 1:
+        raise ValueError(f"La requête doit contenir le marqueur {WHERE_MARKER} une seule fois")
+    where, params = where_clause(filters)
+    return prepare(sql.replace(WHERE_MARKER, where), params)
+
+
 # --------------------------------------------------------------------------- #
 # Indicateurs clés (KPI) — issue #25
 # --------------------------------------------------------------------------- #
@@ -121,10 +140,7 @@ def kpis(conn: Connection, filters: Filters) -> pd.DataFrame:
     Valeurs exactes (non arrondies) : l'arrondi relève de l'affichage. Si aucune offre
     ne correspond aux filtres, nb_offres vaut 0 et les trois moyennes sont NaN.
     """
-    where, params = where_clause(filters)
-    # format() n'insère que la clause construite par where_clause (noms de colonnes de la
-    # liste fermée et marqueurs :nom) ; les valeurs des filtres restent des paramètres liés
-    result = pd.read_sql(prepare(KPI_SQL.format(where=where), params), conn)
+    result = pd.read_sql(filtered_query(KPI_SQL, filters), conn)
     # Types fixes quel que soit le résultat (une moyenne vide arrive en None)
     return result.astype({"nb_offres": "int64"} | dict.fromkeys(KPI_COLUMNS[1:], "float64"))
 
@@ -142,7 +158,7 @@ def _salary_stats_sql(column: str, label: str, order_by: str, extra: str = "") -
     """Effectif, moyenne, médiane, min et max des salaires par valeur de `column`.
 
     Médiane par fonctions de fenêtre, rangs du milieu par groupe (même formule que KPI_SQL).
-    Le marqueur {where} est rempli à l'exécution par la clause des filtres.
+    Le marqueur {where} (WHERE_MARKER) est rempli à l'exécution par filtered_query.
     """
     return f"""
 WITH classement AS (
@@ -214,8 +230,7 @@ def _read(
     conn: Connection, sql: str, filters: Filters, int_columns: list[str], **extra
 ) -> pd.DataFrame:
     """Exécute une requête de graphique avec les filtres (et d'éventuels paramètres en plus)."""
-    where, params = where_clause(filters)
-    stmt = prepare(sql.format(where=where), params)
+    stmt = filtered_query(sql, filters)
     if extra:
         stmt = stmt.bindparams(**extra)
     result = pd.read_sql(stmt, conn)

@@ -220,3 +220,30 @@ def test_median_formula_matches_pandas(n):
             [{"i": f"J{i}", "s": s} for i, s in enumerate(salaries)],
         )
     assert kpis(engine, Filters())["salaire_median"] == pd.Series(salaries).median()
+
+
+# --------------------------------------------------------------------------- #
+# filtered_query : insertion de la clause par marqueur explicite
+# --------------------------------------------------------------------------- #
+
+
+def test_filtered_query_keeps_other_braces(engine):
+    # Avec str.format, les accolades du JSON auraient fait échouer la requête
+    sql = """SELECT job_id, '{"source": "test"}' AS info FROM jobs {where} ORDER BY job_id"""
+    with engine.connect() as conn:
+        rows = conn.execute(queries.filtered_query(sql, Filters(countries=["France"]))).all()
+    assert [(row.job_id, row.info) for row in rows] == [("J3", '{"source": "test"}')]
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT job_id FROM jobs",
+        "SELECT job_id FROM jobs {where} UNION SELECT job_id FROM jobs {where}",
+    ],
+    ids=["sans_marqueur", "deux_marqueurs"],
+)
+def test_filtered_query_requires_exactly_one_marker(sql):
+    # Une requête sans marqueur ignorerait les filtres : on la refuse
+    with pytest.raises(ValueError):
+        queries.filtered_query(sql, Filters(countries=["USA"]))
