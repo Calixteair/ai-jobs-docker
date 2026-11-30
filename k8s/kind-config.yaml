@@ -1,0 +1,14 @@
+# Cluster Kind du bonus Kubernetes : un seul nœud (conteneur Docker « ai-jobs-control-plane »).
+# Création : make k8s-up (ou kind create cluster --config k8s/kind-config.yaml).
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: ai-jobs
+nodes:
+  - role: control-plane
+    extraPortMappings:
+      # NodePort du dashboard (app-service.yaml) publié sur le poste, en local seulement :
+      # http://localhost:30851
+      - containerPort: 30851
+        hostPort: 30851
+        listenAddress: "127.0.0.1"
+        protocol: TCP

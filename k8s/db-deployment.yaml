@@ -1,0 +1,98 @@
+# MySQL : même image que Compose (mysql:8.4 + scripts d'init + synchro du schéma au démarrage).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mysql
+  namespace: ai-jobs
+  labels:
+    app.kubernetes.io/name: mysql
+    app.kubernetes.io/part-of: ai-jobs
+spec:
+  replicas: 1
+  # Recreate : l'ancien pod s'arrête avant que le nouveau démarre. Deux mysqld sur le même volume
+  # (RollingUpdate) corrompraient les données.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: mysql
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: mysql
+        app.kubernetes.io/part-of: ai-jobs
+    spec:
+      # Aucun appel à l'API Kubernetes : pas de jeton de compte de service monté
+      automountServiceAccountToken: false
+      # Sans ça, Kubernetes injecte MYSQL_PORT=tcp://… (Service « mysql ») et MySQL lit ces variables
+      enableServiceLinks: false
+      securityContext:
+        # Utilisateur mysql de l'image (USER mysql, uid 999), jamais root
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: mysql
+          image: ai-jobs-db:local
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: mysql
+              containerPort: 3306
+          env:
+            - name: MYSQL_DATABASE
+              valueFrom:
+                configMapKeyRef: {name: ai-jobs-config, key: MYSQL_DATABASE}
+            - name: MYSQL_USER
+              valueFrom:
+                secretKeyRef: {name: ai-jobs-db, key: MYSQL_USER}
+            - name: MYSQL_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: ai-jobs-db, key: MYSQL_PASSWORD}
+            - name: MYSQL_ROOT_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: ai-jobs-db, key: MYSQL_ROOT_PASSWORD}
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/mysql
+            - {name: run, mountPath: /var/run/mysqld}
+            - {name: tmp, mountPath: /tmp}
+          securityContext:
+            allowPrivilegeEscalation: false
+            # Racine en lecture seule : MySQL n'écrit que dans ses données (PVC), /var/run/mysqld et /tmp
+            # (marqueur de la synchro du schéma), volumes ci-dessous
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          # Premier démarrage (init + import) : jusqu'à 5 min avant que les autres sondes prennent le relais
+          startupProbe:
+            exec:
+              command: [db-healthcheck]
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 60
+          # Prête = TCP + synchro du schéma terminée (database/bin/healthcheck.sh), comme le healthcheck Compose
+          readinessProbe:
+            exec:
+              command: [db-healthcheck]
+            periodSeconds: 10
+            timeoutSeconds: 5
+          # Vivante = le port répond ; volontairement plus tolérante que la readiness pour ne pas
+          # redémarrer MySQL pendant une requête lente
+          livenessProbe:
+            tcpSocket:
+              port: mysql
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 6
+          resources:
+            requests: {cpu: 100m, memory: 384Mi}
+            limits: {cpu: "1", memory: 512Mi}
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: mysql-data
+        - {name: run, emptyDir: {sizeLimit: 1Mi}}
+        - {name: tmp, emptyDir: {sizeLimit: 256Mi}}

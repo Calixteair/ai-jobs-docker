@@ -8,8 +8,13 @@ PIP    := $(VENV)/bin/pip
 COMPOSE      := docker compose
 COMPOSE_TEST := $(COMPOSE) -f compose.yaml -f compose.test.yaml
 
+# Bonus Kubernetes (cluster Kind local, manifests dans k8s/)
+KIND_CLUSTER := ai-jobs
+K8S_IMAGES   := ai-jobs-app:local ai-jobs-db:local ai-jobs-gateway:local
+KUBECTL      := kubectl --context kind-$(KIND_CLUSTER)
+
 .DEFAULT_GOAL := help
-.PHONY: help venv hooks lint format test env up down ps logs smoke db-up db-down db-reset db-shell db-logs test-persistence test-int
+.PHONY: help venv hooks lint format test env up down ps logs smoke db-up db-down db-reset db-shell db-logs test-persistence test-int k8s-up k8s-status k8s-down
 
 help: ## Affiche cette aide
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "} {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
@@ -81,3 +86,22 @@ db-logs: ## Affiche les logs de la base
 
 test-persistence: .env ## Test T7 : les données survivent à down/up
 	./scripts/test_persistance.sh
+
+# Pods déjà là : ils gardent l'ancienne image :local, on les relance pour prendre la nouvelle.
+# Pas au premier lancement : relancer MySQL pendant son initialisation la laisserait incomplète.
+k8s-up: .env ## Bonus K8s : crée le cluster Kind, y charge les images et applique k8s/ (http://localhost:30851)
+	kind get clusters | grep -qx $(KIND_CLUSTER) || kind create cluster --config k8s/kind-config.yaml
+	$(COMPOSE) build app db gateway
+	kind load docker-image --name $(KIND_CLUSTER) $(K8S_IMAGES)
+	if $(KUBECTL) -n ai-jobs get deployment mysql >/dev/null 2>&1; then \
+	  $(KUBECTL) apply -k k8s/ && $(KUBECTL) -n ai-jobs rollout restart deployment; \
+	else \
+	  $(KUBECTL) apply -k k8s/; \
+	fi
+	$(KUBECTL) -n ai-jobs rollout status deployment --timeout=300s
+
+k8s-status: ## Bonus K8s : état des ressources du namespace ai-jobs
+	$(KUBECTL) -n ai-jobs get deployments,pods,services,pvc,networkpolicies -o wide
+
+k8s-down: ## Bonus K8s : supprime le cluster Kind (et donc ses données)
+	kind delete cluster --name $(KIND_CLUSTER)

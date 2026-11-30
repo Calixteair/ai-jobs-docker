@@ -1,0 +1,15 @@
+# Point d'entrée : kubectl apply -k k8s/ (ou make k8s-up qui crée aussi le cluster et charge les images).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - namespace.yaml
+  - configmap.yaml
+  - secret.yaml
+  - db-pvc.yaml
+  - db-deployment.yaml
+  - db-service.yaml
+  - gateway-deployment.yaml
+  - gateway-service.yaml
+  - app-deployment.yaml
+  - app-service.yaml
+  - networkpolicy.yaml

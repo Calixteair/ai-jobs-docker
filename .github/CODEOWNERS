@@ -4,9 +4,11 @@
 # qui touche ces chemins (il lit ce fichier sur dev) ; .github/ couvre aussi REVIEW.md, ses consignes.
 # scripts/ = scripts lancés par le Makefile en CI (smoke, T7). Le code data (pipeline/) n'y va pas :
 # comme app/ et tests/, il n'est qu'importé par pytest, le bot peut donc merger ses PR.
+# k8s/ = manifests du bonus Kubernetes, appliqués tels quels au cluster (droits, règles réseau, Secrets).
 /Jenkinsfile          @Calixteair
 /Makefile             @Calixteair
 /deploy/              @Calixteair
+/k8s/                 @Calixteair
 /scripts/             @Calixteair
 /compose*.yaml        @Calixteair
 /.github/             @Calixteair
