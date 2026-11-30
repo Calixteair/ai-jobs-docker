@@ -48,7 +48,10 @@ make k8s-status   # déploiements, pods, services, PVC, règles réseau du names
 make k8s-down     # supprime le cluster et ses données
 ```
 
-Prérequis : [`kind`](https://kind.sigs.k8s.io/) et `kubectl`. Correspondance avec Compose :
+Prérequis : [`kind`](https://kind.sigs.k8s.io/) et `kubectl`. Les mêmes manifests tournent sur le VPS, à côté de la
+prod Compose : https://ai-jobs-k8s.calixteair.fr ([`docs/VPS_SETUP.md` §3.4](docs/VPS_SETUP.md#34-seconde-prod-kubernetes-bonus)).
+
+Correspondance avec Compose :
 
 | Compose | Kubernetes (`k8s/`) |
 |---|---|
