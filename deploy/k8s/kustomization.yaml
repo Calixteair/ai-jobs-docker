@@ -7,6 +7,15 @@ resources:
   - ../../k8s
   - pv.yaml
 patches:
+  # Ollama du PC sur le tailnet, joignable depuis le VPS (ACL Headscale), comme la prod Compose
+  - patch: |-
+      apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: ai-jobs-config
+        namespace: ai-jobs
+      data:
+        OLLAMA_URL: http://100.64.0.1:11434
   # PVC lié au PV à chemin fixe (pv.yaml) au lieu d'un volume créé par local-path
   - patch: |-
       apiVersion: v1
