@@ -73,6 +73,41 @@ En dernier recours (volume incohérent) : `docker compose down -v && up -d`, san
 - Clé OpenRouter : `secret/ai-jobs/<env>/llm`, champ `OPENROUTER_API_KEY`, rendue dans `.env` par bao-agent (policies `ai-jobs-<env>-read`, déjà sur `<env>/*`).
 - Réseau `llm` partagé avec l'app seule : ni la base ni les conteneurs du réseau NPM ne joignent la gateway. La gateway ne relaie que les champs de génération courants et plafonne `max_tokens` (`LLM_MAX_TOKENS`, 1024 par défaut) : la clé ne peut servir ni à un autre modèle ni à des réponses sans limite.
 
+### 3.4 Seconde prod Kubernetes (bonus)
+
+Les manifests de `k8s/` tournent aussi sur le VPS, à côté de la prod Compose, sur un cluster **Kind** :
+`https://ai-jobs-k8s.calixteair.fr`. Même idée que le cluster local du README, sans rien installer sur l'hôte
+à part les binaires `kind` et `kubectl` : le nœud Kubernetes est un conteneur Docker, ses règles réseau
+(kube-proxy, NetworkPolicy) restent dans ce conteneur, et Xray, NPM et les autres stacks ne changent pas.
+
+```
+Navigateur ─► Xray :443 ─► NPM ─(réseau nginx-reverse-proxy)─► ai-jobs-k8s-control-plane:30851 (NodePort)
+                                                                └─► pods app ─► mysql, gateway ─► Ollama du PC (tailnet)
+```
+
+| | |
+|---|---|
+| Dossier | `projects/ai-jobs-k8s/` : copie de `k8s/` et `deploy/k8s/` |
+| Déploiement | `deploy/k8s/deploy.sh vX.Y.Z` ou `sha-<commit>` (root, à la main) : crée le cluster s'il manque, `docker pull` puis `kind load` des images Harbor (aucun identifiant de registre dans le cluster), Secrets depuis `/run/ai-jobs/.env` (bao-agent de la prod), `kubectl apply -k` |
+| Overlay | `deploy/k8s/kustomization.yaml` : sans les Secrets pédagogiques, PV `mysql-data-vps` à chemin fixe |
+| Secrets | ceux de la prod Compose (`secret/ai-jobs/prod/*`) ; la base est une autre instance, avec les mêmes identifiants |
+| Réseau du nœud | `ai-jobs-k8s` (`172.16.10.0/24`) créé par `deploy.sh` : les plages automatiques de Docker sont épuisées sur le VPS |
+| Ports | aucun publié ; API Kubernetes sur `127.0.0.1` (port aléatoire, `kubectl --context kind-ai-jobs-k8s` en root) |
+| NPM | proxy host `ai-jobs-k8s.calixteair.fr` → `http://ai-jobs-k8s-control-plane:30851`, Websockets ON, Let's Encrypt, Force SSL |
+| Relance | `ai-jobs-k8s.service` (`/etc/systemd/system/`) : `docker start` du nœud après `vps-stacks.service`, arrêt avec 120 s de délai (MySQL s'éteint proprement) |
+| Système | `/etc/sysctl.d/90-kind.conf` : `fs.inotify.max_user_instances = 512` (à 128, root était déjà à ~120) |
+
+Sauvegarde : les données MySQL sont dans `projects/ai-jobs-k8s/data/mysql` (sous `/home`, sauvegardé ; copie des
+fichiers à chaud, sans dump, acceptable car la base se reconstruit depuis le CSV). Le volume anonyme du nœud
+(~540 Mo : etcd, kubelet) est dans `/var/lib/docker/volumes`, sauvegardé. Les images du nœud (~3 Go) sont dans
+`/var/lib/ai-jobs-k8s/containerd`, hors sauvegarde : `deploy.sh` les recharge. Après une restauration :
+`deploy.sh <version>` recrée le cluster et le PVC se relie aux mêmes fichiers (vérifié : une ligne survit à
+`kind delete cluster` puis `deploy.sh`).
+
+Limites assumées : le conteneur du nœud est `privileged` (exigence de Kind) ; un conteneur du réseau
+`nginx-reverse-proxy` peut joindre les ports du nœud (API et kubelet exigent un certificat client) ;
+`sessionAffinity: ClientIP` envoie tout le trafic de NPM sur un même pod, le second ne sert qu'en cas de panne.
+
 ## 4. Mise en place de la production (une fois, par Calixteair)
 
 1. **DNS** : `ai-jobs.calixteair.fr` → IP du VPS.
