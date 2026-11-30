@@ -87,12 +87,12 @@ db-logs: ## Affiche les logs de la base
 test-persistence: .env ## Test T7 : les données survivent à down/up
 	./scripts/test_persistance.sh
 
+# Pods déjà là : ils gardent l'ancienne image :local, on les relance pour prendre la nouvelle.
+# Pas au premier lancement : relancer MySQL pendant son initialisation la laisserait incomplète.
 k8s-up: .env ## Bonus K8s : crée le cluster Kind, y charge les images et applique k8s/ (http://localhost:30851)
 	kind get clusters | grep -qx $(KIND_CLUSTER) || kind create cluster --config k8s/kind-config.yaml
 	$(COMPOSE) build app db gateway
 	kind load docker-image --name $(KIND_CLUSTER) $(K8S_IMAGES)
-	# Pods déjà là : ils gardent l'ancienne image :local, on les relance pour prendre la nouvelle.
-	# Pas au premier lancement : relancer MySQL pendant son initialisation la laisserait incomplète.
 	if $(KUBECTL) -n ai-jobs get deployment mysql >/dev/null 2>&1; then \
 	  $(KUBECTL) apply -k k8s/ && $(KUBECTL) -n ai-jobs rollout restart deployment; \
 	else \
