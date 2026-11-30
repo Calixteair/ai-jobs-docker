@@ -1,16 +1,8 @@
 """KPI de app/queries.py recoupés avec pandas, sur la vraie base (issue #25).
 
-La base est celle démarrée par `make db-up`, jointe en TCP depuis pytest comme le fera
-l'application : DB_TEST_HOST / DB_TEST_PORT (127.0.0.1:3307 en local, hôte « docker »
-en CI Jenkins), identifiants de l'utilisateur applicatif lus dans le conteneur.
-Référence : les mêmes indicateurs calculés par pandas sur les tables du nettoyage.
+Connexion à la base et tables de référence : fixtures de conftest.py.
 """
 
-import os
-import subprocess
-
-import cleaning
-import db
 import pandas as pd
 import pytest
 import queries
@@ -18,38 +10,9 @@ from queries import Filters
 
 pytestmark = pytest.mark.integration
 
-COMPOSE = ["docker", "compose", "-f", "compose.yaml", "-f", "compose.test.yaml"]
-
-
-def container_env(name: str) -> str:
-    return subprocess.run(
-        [*COMPOSE, "exec", "-T", "db", "printenv", name],
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout.strip()
-
 
 @pytest.fixture(scope="module")
-def engine():
-    # Même chemin que l'application : configuration lue par db.py, moteur SQLAlchemy
-    config = db.load_config(
-        {
-            "DB_HOST": os.environ.get("DB_TEST_HOST", "127.0.0.1"),
-            "DB_PORT": os.environ.get("DB_TEST_PORT", "3307"),
-            "DB_NAME": container_env("MYSQL_DATABASE"),
-            "DB_USER": container_env("MYSQL_USER"),
-            "DB_PASSWORD": container_env("MYSQL_PASSWORD"),
-        }
-    )
-    engine = db.create_db_engine(config)
-    yield engine
-    engine.dispose()
-
-
-@pytest.fixture(scope="module")
-def jobs() -> pd.DataFrame:
-    tables, _ = cleaning.clean(pd.read_csv(cleaning.DEFAULT_CSV))
+def jobs(tables) -> pd.DataFrame:
     return tables["jobs"]
 
 
