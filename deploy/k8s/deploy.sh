@@ -78,6 +78,23 @@ apply_secrets() {
     | "${KUBECTL[@]}" apply -f -
 }
 
+config_hash() {  # $@ = objets lus par un Deployment (configmap/x, secret/y) : empreinte de leurs données
+  local o
+  for o; do "${KUBECTL[@]}" -n "$NS" get "$o" -o jsonpath='{.data}'; done | sha256sum | cut -c1-16
+}
+
+restart_on_config_change() {
+  # Les pods ne relisent ConfigMap et Secrets qu'au démarrage : l'empreinte de ce qu'ils lisent, posée
+  # sur leur modèle de pod, les relance quand elle change (et seulement alors). MySQL exclu : ses
+  # variables ne servent qu'à initialiser une base vide.
+  local d
+  for d in "app configmap/ai-jobs-config secret/ai-jobs-db" "gateway configmap/ai-jobs-config secret/ai-jobs-llm"; do
+    set -- $d
+    "${KUBECTL[@]}" -n "$NS" patch deployment "$1" -p \
+      "{\"spec\":{\"template\":{\"metadata\":{\"annotations\":{\"ai-jobs/config-hash\":\"$(config_hash "${@:2}")\"}}}}}"
+  done
+}
+
 apply_manifests() {  # $1 = version
   # Kustomization temporaire à côté de ce dossier : kustomize refuse les chemins absolus et un
   # dossier parent (cycle)
@@ -92,6 +109,7 @@ images:
 YAML
   "${KUBECTL[@]}" apply -k "$tmp"
   rm -rf "$tmp"
+  restart_on_config_change
   "${KUBECTL[@]}" -n "$NS" rollout status deployment --timeout=300s
 }
 
