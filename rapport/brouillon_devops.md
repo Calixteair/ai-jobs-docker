@@ -1,0 +1,335 @@
+# Rapport — partie DevOps (brouillon)
+
+> Brouillon des sections du rapport qui relèvent de la zone devops : conteneurisation, Docker Compose,
+> tests automatisés, CI/CD et environnements, assistant IA (Ollama), bonus Kubernetes.
+> Numérotation alignée sur la trame du sujet (§15). Les autres zones complètent leurs sections ;
+> la mise en page finale se fait dans le PDF. Les emplacements `[Figure …]` sont les captures à insérer.
+
+---
+
+## 3. Architecture
+
+### 3.1 Vue d'ensemble
+
+L'application est découpée en services indépendants, chacun dans son conteneur, reliés par un réseau Docker interne :
+
+```
+                    ┌──────────────────────── réseau interne « backend » ────────────────────────┐
+Navigateur ──8501──►│  app (Streamlit) ──db:3306──► db (MySQL 8.4) ── volume mysql_data             │
+                    │        │                                                                    │
+                    │        └──gateway:8000──► gateway (FastAPI) ──ollama:11434──► ollama (profil ia)│
+                    └───────────────────────────────────────│────────────────────────────────────┘
+                                                            └──► OpenRouter (HTTPS, secours facultatif)
+```
+
+[Figure 1 : schéma d'architecture — à redessiner proprement pour le PDF]
+
+| Conteneur | Rôle | Pourquoi un conteneur à part |
+|---|---|---|
+| `app` | Dashboard Streamlit : lit la base, calcule et affiche KPI, filtres, graphiques | Exigé par le sujet ; peut être relancé ou mis à l'échelle sans toucher aux données |
+| `db` | MySQL 8.4, schéma et données importées | Exigé par le sujet ; son cycle de vie (données persistantes) est différent de celui du code |
+| `gateway` | Point d'entrée unique vers les modèles de langage | Isole les clés d'API et le choix du modèle : l'application ne connaît qu'une URL interne |
+| `ollama` | Petit modèle local, facultatif (profil `ia`) | Image lourde (5 Go) : activable ou non sans changer le reste |
+
+### 3.2 Flux
+
+1. **Au build** : le CSV brut est nettoyé par `pipeline/cleaning.py` dans une étape intermédiaire de l'image `db`. Le résultat (CSV nettoyés) et les scripts SQL sont copiés dans l'image.
+2. **Au premier démarrage** de `db` : MySQL exécute les scripts d'initialisation (création des tables, import). Le healthcheck ne passe au vert qu'une fois l'import terminé.
+3. **Ensuite** : `app` démarre (elle attend que `db` soit saine), se connecte à `db:3306` **par le nom du service**, jamais par une adresse IP, et n'interroge plus que la base. Le CSV n'est jamais lu par le dashboard.
+4. **Assistant IA** : `app` envoie ses questions à `gateway:8000`, qui choisit le modèle (Ollama ou OpenRouter).
+
+Seul le port 8501 de `app` est publié sur la machine hôte : la base et la gateway ne sont joignables que depuis le réseau interne.
+
+---
+
+## 7. Dockerfile
+
+Le projet construit trois images. Celle de l'application est décrite en détail, les deux autres en résumé.
+
+### 7.1 Image de l'application (`Dockerfile`)
+
+| Instruction | Choix | Pourquoi |
+|---|---|---|
+| `FROM python:3.12-slim` | Python officiel sur Debian minimale | Plus léger que l'image complète (pas de compilateurs ni de documentation). Préférée à Alpine : pandas et cryptography fournissent des paquets précompilés pour Debian (glibc), pas pour Alpine (musl), où il faudrait tout compiler |
+| `ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 …` | Variables d'environnement | Pas de fichiers `.pyc` inutiles, logs affichés immédiatement par `docker logs`, pas de cache pip dans l'image, pas de statistiques d'usage envoyées par Streamlit |
+| `COPY requirements.txt .` puis `RUN pip install -r requirements.txt` | Dépendances **avant** le code | Docker réutilise une couche tant que ce qu'elle copie ne change pas : modifier le code ne réinstalle pas les dépendances (build de quelques secondes au lieu de plusieurs minutes) |
+| `RUN useradd --uid 10001 app` + `USER app` | Utilisateur sans privilèges | Un processus compromis dans le conteneur ne serait pas root |
+| `COPY --chown=app:app app/ .` | Seul le dossier `app/` est copié | L'image ne contient ni tests, ni données, ni documentation ; le `.dockerignore` exclut en plus du contexte de build `.env`, `.git`, l'environnement virtuel, les caches, les tests et la documentation |
+| `EXPOSE 8501` | Port de Streamlit | Documente le port écouté (la publication se fait dans Compose) |
+| `HEALTHCHECK … /_stcore/health` | Point de santé natif de Streamlit | Docker sait si l'application répond vraiment, pas seulement si le processus existe. Vérifié avec Python, déjà présent : aucun outil (curl) à ajouter |
+| `CMD ["streamlit", "run", "app.py", "--server.address=0.0.0.0", …]` | Forme tableau (exec) | Streamlit est le processus principal et reçoit directement le signal d'arrêt (arrêt propre). `0.0.0.0` : écoute sur l'interface du conteneur, sinon il serait injoignable depuis l'hôte |
+
+Taille obtenue : 674 Mo, dont l'essentiel vient des bibliothèques de données (pandas, plotly, Streamlit).
+
+### 7.2 Image de la base (`database/Dockerfile`)
+
+- **Construction en deux étapes** (multi-stage) : une première image Python nettoie le CSV, la seconde part de `mysql:8.4` et ne récupère que le résultat. Ni Python ni pandas ne finissent dans l'image de la base.
+- **`mysql:8.4`** : version LTS (support long), épinglée pour que le build soit reproductible.
+- Les données et scripts sont **dans l'image** plutôt que montés depuis le dépôt : l'image est autonome, c'est elle qui est publiée puis déployée sur le serveur, sans aucun fichier à copier à côté.
+- **Durcissement** : le scanner de vulnérabilités (Trivy) signalait des failles critiques dans deux outils inutiles ici (MySQL Shell et `gosu`). Ils sont supprimés et le conteneur tourne directement sous l'utilisateur `mysql`.
+- Un **healthcheck** propre (`db-healthcheck`) n'est vert qu'après l'import : c'est ce qui permet à Compose de faire attendre l'application.
+
+### 7.3 Image de la gateway (`gateway/Dockerfile`)
+
+Même principe que l'application (`python:3.12-slim`, dépendances d'abord, utilisateur non root, healthcheck sur `/health`), pour une image de 137 Mo.
+
+---
+
+## 8. Docker Compose
+
+`compose.yaml` décrit toute la stack : `cp .env.example .env` puis `docker compose up --build` suffisent.
+Les réponses aux questions du sujet (§10.1) :
+
+| Élément | Choix | Justification |
+|---|---|---|
+| **Services** | `app`, `db`, `gateway`, et `ollama` en option | Un service par responsabilité (voir §3) |
+| **Build / image** | `app`, `db` et `gateway` sont **construits** localement (`build:`) ; `ollama` utilise une **image existante** (`ollama/ollama:0.40.11`, épinglée) | Les trois premiers contiennent notre code ou nos données ; Ollama n'a besoin d'aucune adaptation |
+| **Ports** | Seul `8501` (application) est publié, réglable par `APP_PORT` | La base et la gateway n'ont pas à être joignables depuis l'extérieur : moins de surface d'attaque, pas de conflit avec un MySQL local |
+| **Réseau** | Réseau `backend` créé par Compose ; les services se joignent par leur **nom** (`db`, `gateway`, `ollama`) | Le DNS interne de Docker résout ces noms ; les adresses IP changent à chaque recréation, les noms jamais |
+| **Volumes** | Volume nommé `mysql_data` sur `/var/lib/mysql` ; `ollama_models` pour le modèle | Les données survivent à `docker compose down` (test T7) ; le modèle n'est téléchargé qu'une fois |
+| **Variables** | Toutes dans `.env`, modèle fourni dans `.env.example` (valeurs factices) ; syntaxe `${VAR:?message}` pour les variables obligatoires | Aucun paramètre en dur dans le code ; une variable oubliée arrête Compose avec un message clair au lieu d'une erreur de connexion obscure |
+| **Dépendances** | `depends_on: db: condition: service_healthy` | `depends_on` seul n'attend que le **démarrage** du conteneur, pas que MySQL soit prêt. Avec le healthcheck, l'application démarre une fois la base initialisée et importée |
+| **Redémarrage** | `restart: unless-stopped` | Relance automatique après un plantage ou un redémarrage de la machine, mais pas après un arrêt volontaire |
+| **Ressources** | `ollama` limité à 2 CPU et 2 Go de RAM | Un modèle de langage ne doit pas pouvoir saturer la machine du correcteur |
+
+[Figure 2 : `docker compose ps` avec les trois services `healthy`]
+
+### 8.1 Rejouer le schéma sur une base existante
+
+MySQL n'exécute ses scripts d'initialisation que si le volume est **vide**. Sur un serveur où la base existe déjà, une nouvelle version du schéma ou des données ne serait donc jamais appliquée. L'image `db` calcule une empreinte de ses scripts et des données ; si elle a changé depuis le dernier démarrage, les scripts sont rejoués (`database/bin/schema-sync.sh`). Pas d'outil de migration : la base est entièrement dérivée du CSV, aucune donnée saisie n'est à conserver.
+
+---
+
+## 10. Tests (automatisation)
+
+### 10.1 Des commandes identiques en local et en CI
+
+Toutes les vérifications passent par un `Makefile`. Le même `make smoke` tourne sur le poste d'un membre et dans la CI : un test vert en local l'est aussi en CI, et inversement.
+
+| Commande | Contenu | Tests du sujet |
+|---|---|---|
+| `make lint` | Style du code (ruff) | — |
+| `make test` | Tests unitaires (pytest) | — |
+| `make test-int` | Tests d'intégration contre un vrai MySQL en conteneur | T5 (requêtes) |
+| `make test-persistence` | Écrit une donnée, `down`, `up`, vérifie qu'elle est revenue dans un **nouveau** conteneur | **T7** |
+| `make smoke` | Construit toute la stack depuis zéro, attend les healthchecks, interroge l'application et la base, puis supprime tout | **T1 à T5** |
+
+Extrait de preuve du test T7 (`rapport/preuves/T7_persistance.txt`) :
+
+```
+[T7] Écriture du marqueur t7-1791546403-16101
+[T7] docker compose down (conteneurs supprimés, volume conservé)
+[T7] docker compose up
+[T7] Conteneur avant : 2f9572d7b83b / après : b39df59d006e
+[T7] Marqueur retrouvé : 1
+[T7] OK : nouveau conteneur, données conservées dans le volume
+```
+
+[Figure 3 : sortie de `make smoke` (T1 à T5 validés)]
+
+### 10.2 Intégration continue (Jenkins)
+
+Chaque pull request est testée automatiquement par Jenkins (serveur de l'équipe, `jenkins.calixteair.fr`). Le résultat apparaît sur la PR et **bloque le merge** s'il est rouge.
+
+| Étape | Rôle |
+|---|---|
+| Lint, tests unitaires | Qualité et logique du code |
+| Tests d'intégration MySQL + T7 | Schéma, import et requêtes sur une vraie base ; persistance |
+| Smoke tests T1 à T5 | La stack complète se construit et fonctionne |
+| Scan de secrets (gitleaks) | Aucun mot de passe ou clé commité par erreur |
+| Images + scan Trivy | (branches `dev` et `main`) Vulnérabilités connues dans les images |
+| Publication + déploiement | (`dev` et tags) Voir l'extension 1 |
+
+Les builds de PR tournent **sans aucun identifiant** : une PR malveillante ne peut ni publier d'image ni déployer.
+Les conteneurs de test tournent dans un Docker isolé (Docker-in-Docker), avec un nom de projet et des ports propres à chaque exécuteur, pour que deux builds simultanés ne se gênent pas.
+
+[Figure 4 : vue du pipeline dans Jenkins]
+
+---
+
+## Extension 1 — CI/CD et environnements en ligne
+
+> Hors barème (cadrage §2.2). À placer après les tests ou en annexe selon la place.
+
+### E1.1 Trois environnements
+
+| | Staging | Prod Compose | Prod Kubernetes |
+|---|---|---|---|
+| URL | `ai-jobs-staging.calixteair.fr` (accès par identifiant) | `ai-jobs.calixteair.fr` | `ai-jobs-k8s.calixteair.fr` |
+| Déclencheur | merge signé dans `dev` (automatique) | tag `vX.Y.Z` signé (automatique) | `deploy.sh vX.Y.Z` (manuel) |
+| Rôle | Voir chaque changement en conditions réelles avant la release | Version stable | Bonus : la même version sur Kubernetes |
+
+### E1.2 Chaîne de livraison
+
+```
+PR ──► Jenkins (tests seuls) ──► merge signé dans dev ──► Jenkins : tests, images, scan Trivy
+   ──► registre d'images (Harbor) ──► déploiement staging ──► contrôle de santé de l'URL publique
+dev ──► PR de release (1 approbation) ──► main ──► tag vX.Y.Z signé ──► déploiement prod
+```
+
+Choix et raisons :
+- **Images construites une seule fois par la CI** et publiées sur un registre privé (Harbor), avec un tag par commit : le serveur déploie exactement l'image testée, et un retour arrière consiste à redéployer le tag précédent.
+- **Signatures** : seul un commit signé par le bot de revue ou par le responsable devops part en staging, et seul un tag signé part en production. Le serveur vérifie lui-même la signature avant de déployer : un compte GitHub ou Jenkins compromis ne suffit pas à mettre du code en production.
+- **Secrets** : les mots de passe de la base et la clé OpenRouter sont dans un gestionnaire de secrets (OpenBao) sur le serveur. Ils sont écrits dans un fichier en mémoire au démarrage de la stack ; ils ne passent ni par le dépôt ni par Jenkins.
+- **Isolation** : chaque environnement a ses conteneurs, son réseau, son volume, ses secrets et son compte de déploiement. La clé de déploiement du staging ne peut pas toucher la production.
+- **Retour arrière automatique** : si le contrôle de santé échoue après un déploiement, la version précédente est remise en place.
+
+[Figure 5 : les trois URL ouvertes, ou la pastille d'état du README]
+
+---
+
+## Extension 2 — Assistant IA (gateway et Ollama)
+
+### E2.1 Pourquoi une gateway
+
+L'application ne parle jamais directement à un modèle. Elle envoie ses requêtes à un petit service, la **gateway**, qui expose une API compatible OpenAI et choisit où les envoyer :
+
+| Mode | Comportement |
+|---|---|
+| `auto` (défaut) | Ollama (modèle local) s'il répond, sinon OpenRouter (service en ligne) |
+| `ollama` | Ollama uniquement ; s'il est indisponible, erreur 503 explicite |
+| `openrouter` | OpenRouter directement |
+
+Raisons :
+- **Le dashboard ne dépend pas de l'IA** : sans modèle disponible, la gateway reste saine et répond 503, et le reste du dashboard fonctionne normalement (l'assistant dans l'interface est en cours de développement, issues #76 et #77).
+- **La clé OpenRouter reste dans la gateway** : l'application ne la voit jamais. La gateway ne relaie qu'une liste fermée de champs et plafonne la longueur des réponses : la clé ne peut pas servir à interroger un autre modèle ou à générer des réponses sans limite.
+- **Le modèle est un réglage d'environnement** : passer d'un modèle à un autre ne demande aucune modification de l'application.
+
+### E2.2 Où tourne le modèle
+
+| Environnement | Modèle | Où |
+|---|---|---|
+| Local (correcteur) | `qwen2.5:0.5b` | conteneur `ollama` du profil `ia` : petit, tourne sur CPU, aucune clé nécessaire |
+| Staging et prods | `qwen2.5:7b` | Ollama d'un PC de l'équipe (carte graphique), joint par un réseau privé chiffré (tailnet), OpenRouter en secours |
+
+Le serveur n'a pas de carte graphique : un essai de modèle sur son processeur avait donné environ 27 secondes par réponse, en chargeant fortement les autres services. Le modèle tourne donc sur un PC équipé d'un GPU, que le serveur joint par le réseau privé. Ollama n'y écoute que localement, n'est exposé qu'à ce réseau, et les règles d'accès n'ouvrent au serveur que ce seul port. Quand le PC est éteint, le mode `auto` bascule sur OpenRouter.
+
+### E2.3 Choix du modèle
+
+Le premier modèle déployé était `qwen2.5-coder:7b`, une variante entraînée pour le code. Comparaison sur une même question d'analyse en français (trois métiers, leur nombre d'offres et leur salaire médian, à interpréter en trois phrases pour un étudiant) :
+
+| Modèle | Temps de réponse | Qualité |
+|---|---|---|
+| `qwen2.5-coder:7b` | 20,9 s | réponse longue, une interprétation incohérente sur les salaires |
+| `qwen2.5:7b` (instruct) | **16,6 s** | comparaison juste et lisible |
+
+`qwen2.5:7b` a été retenu : plus rapide, plus juste sur du texte, et de la même famille que le modèle de secours sur OpenRouter (`qwen/qwen-2.5-7b-instruct`), donc des réponses homogènes quel que soit le chemin.
+
+---
+
+## Bonus — Kubernetes
+
+### B.1 Choix de Kind
+
+Le sujet propose Minikube ou Kind. **Kind** a été retenu : un nœud Kubernetes y est un simple conteneur Docker, donc rien d'autre que Docker n'est nécessaire, le cluster se crée en moins d'une minute et se supprime sans laisser de trace. Le même outil a permis de déployer une seconde production sur le serveur sans modifier sa configuration réseau (§B.6).
+
+### B.2 Étapes du sujet
+
+| Étape | Réalisation |
+|---|---|
+| 1. Environnement | `kind` et `kubectl` installés ; tout le cycle passe par `make k8s-up`, `make k8s-status`, `make k8s-down` |
+| 2. Cluster | `k8s/kind-config.yaml` : un nœud, port 30851 publié sur `127.0.0.1` uniquement. Nœud `Ready` |
+| 3. Image | Images construites par Compose puis chargées dans le nœud avec `kind load docker-image` : pas besoin de registre |
+| 4. Namespace | `ai-jobs` (`namespace.yaml`) |
+| 5. Base | Deployment `mysql` (stratégie `Recreate`), PVC `mysql-data` (2 Gi), Service interne `mysql`, ConfigMap et Secret |
+| 6. Streamlit | Deployment `app` (2 répliques), paramètres de connexion depuis le ConfigMap et le Secret |
+| 7. Service Web | Service `NodePort` 30851, adapté à un cluster local sans load balancer |
+| 8. Import | Méthode réutilisée telle quelle : l'image `db` contient le CSV nettoyé et les scripts, une base vide se remplit à son premier démarrage (même logique que Compose) |
+| 9. Tests | Pods `Running`, connexion app → base par le nom DNS `mysql`, dashboard accessible |
+| 10. Résilience | Pod applicatif supprimé → recréé automatiquement par le Deployment |
+| 11. Persistance | Pod de base supprimé → nouveau pod, données intactes (elles sont sur le PVC) |
+
+[Figure 6 : `kubectl get pods,svc,pvc -n ai-jobs`]
+[Figure 7 : suppression d'un pod `app` et sa recréation]
+[Figure 8 : données présentes après recréation du pod `mysql`]
+
+### B.3 Correspondance Compose → Kubernetes
+
+| Compose | Kubernetes |
+|---|---|
+| `.env` | ConfigMap `ai-jobs-config` + Secrets `ai-jobs-db`, `ai-jobs-llm` (valeurs pédagogiques dans le dépôt) |
+| service `db` + volume `mysql_data` | Deployment `mysql` + PVC `mysql-data` + Service `mysql` |
+| service `app` + port 8501 | Deployment `app` (2 répliques) + Service NodePort |
+| service `gateway` | Deployment `gateway` + Service `gateway` |
+| healthcheck | `startupProbe` (laisse le temps à l'import), `readinessProbe`, `livenessProbe` |
+| réseau interne | NetworkPolicy : seuls les pods `app` peuvent joindre la base et la gateway |
+
+### B.4 Choix expliqués
+
+- **`Recreate` pour MySQL** : avec la stratégie par défaut (`RollingUpdate`), Kubernetes démarrerait le nouveau pod avant d'arrêter l'ancien, et deux MySQL écriraient dans le même volume. `Recreate` arrête d'abord l'ancien.
+- **`startupProbe`** : l'import initial prend du temps. Sans elle, la sonde de vie tuerait MySQL en plein import, en boucle.
+- **Deux répliques de l'application** : la suppression d'un pod (test de résilience) ne coupe pas le service.
+- **Sécurité des pods** : utilisateur non root, système de fichiers en lecture seule (avec de petits dossiers temporaires en mémoire), aucune capacité Linux, aucun jeton d'API Kubernetes monté. Un pod compromis ne peut ni modifier son image ni piloter le cluster.
+- **`enableServiceLinks: false`** : Kubernetes injecte par défaut des variables pour chaque Service ; avec un Service nommé `mysql`, il créait `MYSQL_PORT=tcp://…`, que l'image MySQL interprète à tort.
+
+### B.5 Résultats des tests
+
+| Test | Résultat |
+|---|---|
+| 4 pods `Running` (2 `app`, `gateway`, `mysql`) | OK |
+| L'app joint `mysql` par son nom DNS et lit les données | OK |
+| La base essaie de joindre la gateway | **bloqué** par la NetworkPolicy, comme prévu |
+| Suppression d'un pod `app` | recréé automatiquement, service continu grâce à la seconde réplique |
+| Suppression du pod `mysql` | nouveau pod, données intactes |
+| Suppression du cluster entier puis redéploiement (prod du serveur) | données intactes : le volume est un dossier du serveur, hors du cluster |
+
+### B.6 Une seconde production sur Kubernetes
+
+Les mêmes manifests tournent aussi sur le serveur (`ai-jobs-k8s.calixteair.fr`), à côté de la prod Compose. Kind y a été préféré à une installation Kubernetes classique (k3s) : celle-ci aurait modifié le pare-feu du serveur et pris les ports 80/443 déjà utilisés. Avec Kind, tout Kubernetes reste dans un conteneur ; le reverse proxy existant envoie simplement le trafic vers le port 30851 de ce conteneur.
+
+Un dossier `deploy/k8s/` adapte les manifests au serveur sans les dupliquer (kustomize) : vrais secrets lus dans le gestionnaire de secrets au lieu des valeurs pédagogiques, volume à chemin fixe inclus dans les sauvegardes du serveur, modèle Ollama du réseau privé. Le script `deploy.sh` crée le cluster s'il n'existe pas, charge les images, applique les manifests et relance les pods dont la configuration a changé.
+
+[Figure 9 : `ai-jobs-k8s.calixteair.fr` ouvert dans le navigateur]
+
+---
+
+## 11. Difficultés (partie devops)
+
+| Problème | Cause | Solution |
+|---|---|---|
+| L'application démarrait avant que la base soit prête | `depends_on` n'attend que le démarrage du conteneur | Healthcheck sur la base + `condition: service_healthy` |
+| Nouveau schéma jamais appliqué sur le serveur | MySQL n'exécute ses scripts d'init que sur un volume vide | Empreinte des scripts et des données, scripts rejoués quand elle change (§8.1) |
+| Failles critiques signalées par Trivy dans l'image MySQL | Outils inutiles embarqués (MySQL Shell, `gosu`) | Suppression de ces outils, conteneur lancé directement sous `mysql` |
+| Deux builds de CI simultanés se marchaient dessus | Même nom de projet Compose et mêmes ports | Nom de projet et ports dérivés du numéro d'exécuteur Jenkins |
+| Dashboard bloqué sur « Please wait… » en ligne | Streamlit utilise des WebSockets, non relayés par défaut par le reverse proxy | Activation du support WebSocket sur le proxy |
+| MySQL mal démarré sous Kubernetes | Variable `MYSQL_PORT=tcp://…` injectée par Kubernetes pour le Service `mysql` | `enableServiceLinks: false` |
+| Base incomplète après le premier `make k8s-up` | Les pods étaient relancés pendant l'import initial | Relance seulement si le déploiement existait déjà |
+| Kind ne pouvait pas créer son réseau sur le serveur | Toutes les plages d'adresses automatiques de Docker étaient déjà prises | Réseau créé par le script avec une plage fixe libre |
+| MySQL tué à l'arrêt du serveur (code 137) | `docker stop` n'attend que 10 secondes, le nœud en demande environ 90 | Délai d'arrêt porté à 120 secondes |
+| Nouveau modèle non pris par la gateway Kubernetes | Les pods ne lisent leur configuration qu'au démarrage | Empreinte de la configuration posée sur les pods : ils sont relancés quand elle change |
+| Merge par le bouton GitHub non déployé | Commit signé par GitHub, refusé par la règle de signature | Comportement voulu ; un commit signé par le responsable devops relance le déploiement |
+
+---
+
+## 12. Conclusion (partie devops) — pistes d'amélioration
+
+- Automatiser le test T6 (filtres) et la reconstruction T8 dans la CI (issue #45).
+- Job Kubernetes dédié à l'import (`import-job.yaml`, issue #51), pour séparer l'import du démarrage de la base.
+- Déployer la prod Kubernetes automatiquement au même moment que la prod Compose, au lieu du `deploy.sh` manuel.
+- Alléger l'image de l'application (674 Mo, surtout pandas et plotly).
+
+---
+
+## Annexes (partie devops)
+
+Commandes utilisées :
+
+```bash
+# Compose
+cp .env.example .env && docker compose up --build
+docker compose ps
+docker compose down          # données conservées
+docker compose down -v       # données supprimées
+make smoke                   # T1 à T5
+make test-persistence        # T7
+
+# Kubernetes
+make k8s-up
+kubectl get nodes
+kubectl get pods,services,pvc -n ai-jobs
+kubectl describe pod <pod> -n ai-jobs
+kubectl logs <pod> -n ai-jobs
+kubectl delete pod <pod-app> -n ai-jobs      # résilience
+kubectl delete pod <pod-mysql> -n ai-jobs    # persistance
+make k8s-down
+```
