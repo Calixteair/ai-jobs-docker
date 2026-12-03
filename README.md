@@ -1,70 +1,288 @@
 # AI Jobs Market 2025–2026 — Projet Docker 4A
 
-Application Web d'analyse du marché de l'emploi IA : **Streamlit** + **MySQL**, orchestrés par **Docker Compose**.
+[![CI dev](https://img.shields.io/github/checks-status/Calixteair/ai-jobs-docker/dev?label=CI%20dev&logo=jenkins&logoColor=white)](https://jenkins.calixteair.fr/job/groupes/job/Calixteair/job/ai-jobs-docker/job/dev/)
+[![Staging](https://img.shields.io/github/checks-status/Calixteair/ai-jobs-docker/dev?label=staging&logo=docker&logoColor=white)](https://ai-jobs-staging.calixteair.fr)
+[![Prod Compose](https://img.shields.io/website?url=https%3A%2F%2Fai-jobs.calixteair.fr%2F_stcore%2Fhealth&label=prod%20compose&logo=docker&logoColor=white&up_message=en%20ligne&down_message=hors%20ligne)](https://ai-jobs.calixteair.fr)
+[![Prod Kubernetes](https://img.shields.io/website?url=https%3A%2F%2Fai-jobs-k8s.calixteair.fr%2F_stcore%2Fhealth&label=prod%20k8s&logo=kubernetes&logoColor=white&up_message=en%20ligne&down_message=hors%20ligne)](https://ai-jobs-k8s.calixteair.fr)
+[![Version prod](https://img.shields.io/github/v/tag/Calixteair/ai-jobs-docker?label=version%20prod&sort=semver)](https://github.com/Calixteair/ai-jobs-docker/tags)
 
-> 🚧 En cours de développement — voir [`docs/ROADMAP.md`](docs/ROADMAP.md).
+![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
+![Streamlit](https://img.shields.io/badge/Streamlit-dashboard-FF4B4B?logo=streamlit&logoColor=white)
+![MySQL 8.4](https://img.shields.io/badge/MySQL-8.4%20LTS-4479A1?logo=mysql&logoColor=white)
+![Docker Compose](https://img.shields.io/badge/Docker%20Compose-v2-2496ED?logo=docker&logoColor=white)
+![Kind](https://img.shields.io/badge/Kubernetes-Kind-326CE5?logo=kubernetes&logoColor=white)
 
-## Documentation
+Application Web d'analyse du marché de l'emploi IA (1 500 offres, 25 colonnes) : un dashboard
+**Streamlit** qui lit une base **MySQL**, les deux dans des conteneurs distincts orchestrés par
+**Docker Compose**. Un assistant IA optionnel passe par une **gateway LLM** (Ollama local, OpenRouter en secours).
 
-- [Cadrage](docs/CADRAGE.md) — périmètre, choix techniques, organisation
-- [Roadmap](docs/ROADMAP.md) — sprints et jalons
+| Pastille | Ce qu'elle indique |
+|---|---|
+| **CI dev** | Dernier build Jenkins de `dev` : lint, tests unitaires et d'intégration, smoke tests, scan de secrets, images |
+| **staging** | Même build : il ne passe au vert qu'après le déploiement du staging et son contrôle de santé |
+| **prod compose** / **prod k8s** | Réponse de `/_stcore/health` sur l'URL publique (rafraîchie toutes les quelques minutes) |
+| **version prod** | Dernier tag signé, c'est-à-dire la version déployée sur la prod Compose |
 
-## Démarrage rapide
+---
 
-_À compléter (Sprint 2)._
+## Sommaire
+
+1. [Démarrage rapide](#1-démarrage-rapide)
+2. [Arrêter, réinitialiser, reconstruire](#2-arrêter-réinitialiser-reconstruire)
+3. [Architecture](#3-architecture)
+4. [Configuration (`.env`)](#4-configuration-env)
+5. [Assistant IA (gateway LLM)](#5-assistant-ia-gateway-llm)
+6. [Tests](#6-tests)
+7. [Environnements en ligne](#7-environnements-en-ligne)
+8. [Kubernetes (bonus)](#8-kubernetes-bonus)
+9. [Organisation du dépôt](#9-organisation-du-dépôt)
+10. [Dépannage](#10-dépannage)
+11. [Contribuer](#11-contribuer)
+
+---
+
+## 1. Démarrage rapide
+
+**Prérequis** : Docker Engine 24+ (ou Docker Desktop) avec Docker Compose v2, Git. Rien d'autre :
+ni Python ni MySQL à installer sur la machine.
 
 ```bash
-cp .env.example .env
+git clone https://github.com/Calixteair/ai-jobs-docker.git
+cd ai-jobs-docker
+cp .env.example .env          # valeurs par défaut prêtes à l'emploi, aucune à modifier
 docker compose up --build
-# http://localhost:8501
 ```
 
-## Assistant IA (gateway LLM)
+Ouvrir **http://localhost:8501**.
 
-L'app n'appelle jamais un modèle directement : elle passe par le service `gateway`
-(API compatible OpenAI, `POST http://gateway:8000/v1/chat/completions`), avec un **mode** dans `model` :
+Au premier lancement, Compose construit trois images (application, base, gateway), crée la base et
+y importe les 1 500 offres. L'application attend que la base soit prête (healthcheck) avant de démarrer.
+
+> **Assistant IA et premier démarrage** : `.env.example` active le profil `ia`, qui lance aussi un
+> conteneur Ollama et télécharge un petit modèle. La première fois, compter **~9 minutes**
+> (image Ollama de 5 Go + modèle de 400 Mo), puis tout reste en cache.
+> Pour un démarrage rapide sans IA, mettre `COMPOSE_PROFILES=` dans `.env` : le dashboard fonctionne
+> normalement, seul l'assistant est indisponible.
+
+Raccourcis équivalents (si `make` est installé) : `make up` (démarre en arrière-plan et attend que tout soit sain),
+`make ps`, `make logs`, `make down`. `make help` liste toutes les commandes.
+
+## 2. Arrêter, réinitialiser, reconstruire
+
+| Besoin | Commande | Données |
+|---|---|---|
+| Arrêter | `docker compose down` | **conservées** (volume `mysql_data`) |
+| Redémarrer | `docker compose up -d` | retrouvées telles quelles |
+| Repartir d'une base vide | `docker compose down -v` puis `docker compose up --build` | supprimées puis réimportées depuis le CSV |
+| Tout reconstruire depuis zéro | voir ci-dessous | supprimées puis réimportées |
+
+Reconstruction complète (test T8 du sujet) : conteneurs, volumes et images supprimés, puis tout est
+reconstruit sans cache.
+
+```bash
+docker compose down -v --rmi all
+docker compose build --no-cache
+docker compose up
+```
+
+## 3. Architecture
+
+```mermaid
+flowchart LR
+    user([Navigateur]) -->|"localhost:8501<br/>seul port publié"| app
+
+    subgraph compose["Docker Compose — réseau interne backend"]
+        app["app<br/>Streamlit<br/>image construite (Dockerfile)"]
+        db[("db<br/>MySQL 8.4<br/>image construite (database/Dockerfile)")]
+        gw["gateway<br/>FastAPI<br/>image construite (gateway/Dockerfile)"]
+        ollama["ollama<br/>profil « ia »<br/>image officielle"]
+        app -->|"db:3306<br/>nom de service, jamais d'IP"| db
+        app -->|"gateway:8000"| gw
+        gw -->|"ollama:11434"| ollama
+    end
+
+    db --- vol[("volume mysql_data")]
+    ollama --- volm[("volume ollama_models")]
+    gw -.->|"secours HTTPS<br/>si une clé est fournie"| or["OpenRouter"]
+```
+
+| Service | Rôle | Image | Port publié |
+|---|---|---|---|
+| `app` | Dashboard Streamlit : lit la base, affiche KPI, filtres et graphiques | construite : `python:3.12-slim` + code de `app/` | **8501** |
+| `db` | MySQL 8.4 avec le schéma et les données importées | construite : `mysql:8.4` + CSV nettoyé + scripts d'initialisation | aucun |
+| `gateway` | Point d'entrée unique vers les modèles de langage | construite : `python:3.12-slim` + `gateway/` | aucun |
+| `ollama` | Petit modèle local (profil `ia`, facultatif) | `ollama/ollama:0.40.11` | aucun |
+
+Points clés :
+- **Le CSV n'est pas lu par le dashboard.** Il est nettoyé au build de l'image `db`
+  (`pipeline/cleaning.py`), puis importé dans MySQL au premier démarrage. L'application ne lit que la base.
+- **Persistance** : les données MySQL vivent dans le volume nommé `mysql_data`, qui survit à `docker compose down`.
+- **Ordre de démarrage** : `app` ne démarre qu'une fois `db` saine (`depends_on: condition: service_healthy`).
+  Le healthcheck de la base ne passe au vert qu'après l'import.
+- **Redémarrage** : `restart: unless-stopped` sur tous les services (relancés après un plantage, pas après un arrêt volontaire).
+- **Sécurité** : application et gateway tournent sans root (uid 10001), MySQL sous l'utilisateur `mysql` ; aucun secret dans le dépôt.
+
+## 4. Configuration (`.env`)
+
+Tous les paramètres sont dans `.env`, créé à partir de [`.env.example`](.env.example) (valeurs factices,
+suffisantes en local). Le fichier `.env` n'est jamais commité.
+
+| Variable | Défaut | Rôle |
+|---|---|---|
+| `MYSQL_DATABASE` | `ai_jobs` | Nom de la base |
+| `MYSQL_USER` / `MYSQL_PASSWORD` | `ai_jobs_app` / `change-me` | Compte utilisé par l'application |
+| `MYSQL_ROOT_PASSWORD` | `change-me-root` | Mot de passe root de MySQL |
+| `DB_HOST` / `DB_PORT` | `db` / `3306` | Adresse de la base vue par l'application (nom du service Compose) |
+| `APP_PORT` | `8501` | Port de la machine hôte vers Streamlit |
+| `COMPOSE_PROFILES` | `ia` | `ia` démarre Ollama ; vide = pas d'IA locale |
+| `OLLAMA_URL` / `OLLAMA_MODEL` | `http://ollama:11434` / `qwen2.5:0.5b` | Modèle local utilisé par la gateway |
+| `OPENROUTER_API_KEY` | vide | Facultatif : active le secours OpenRouter |
+| `OPENROUTER_MODEL` | `qwen/qwen-2.5-7b-instruct` | Modèle utilisé sur OpenRouter |
+
+Une variable de base absente arrête Compose avec un message explicite (`Variable manquante, voir .env.example`).
+
+## 5. Assistant IA (gateway LLM)
+
+L'application n'appelle jamais un modèle directement : elle passe par le service `gateway`
+(API compatible OpenAI, `POST http://gateway:8000/v1/chat/completions`), en choisissant un **mode** dans le champ `model`.
 
 | Mode | Comportement |
 |---|---|
-| `auto` (défaut) | Ollama s'il est disponible, sinon OpenRouter |
-| `ollama` | Ollama uniquement ; indisponible → 503, aucun traitement |
+| `auto` (défaut) | Ollama s'il répond, sinon OpenRouter |
+| `ollama` | Ollama uniquement ; s'il est indisponible, réponse 503 |
 | `openrouter` | OpenRouter directement (nécessite `OPENROUTER_API_KEY`) |
 
-- `GET /v1/backends` donne l'état des deux backends ; l'en-tête `X-LLM-Backend` indique qui a répondu.
-- Seuls `messages`, `stream`, `temperature`, `top_p`, `max_tokens` et `stop` sont relayés ; `max_tokens` est plafonné à `LLM_MAX_TOKENS` (1024 par défaut).
-- En local, `COMPOSE_PROFILES=ia` (dans `.env`) démarre un conteneur Ollama avec `qwen2.5:0.5b`.
-  **Premier démarrage long** (~9 min mesurées : image Ollama de 5 Go + modèle de 400 Mo), puis tout reste en cache.
-  Le modèle est téléchargé depuis le registre d'Ollama (`registry.ollama.ai`) : seul appel réseau sortant du profil.
-- Sans IA : `COMPOSE_PROFILES=` dans `.env`. Le dashboard démarre normalement, la gateway répond 503.
+- Le modèle réel est fixé côté gateway, pas par l'application : en local `qwen2.5:0.5b` (petit, tourne sur CPU),
+  sur le VPS `qwen2.5:7b`, la même famille que le modèle d'OpenRouter.
+- `GET /v1/backends` donne l'état des deux backends ; l'en-tête `X-LLM-Backend` indique lequel a répondu.
+- Seuls `messages`, `stream`, `temperature`, `top_p`, `max_tokens` et `stop` sont relayés, et `max_tokens`
+  est plafonné (`LLM_MAX_TOKENS`, 1024 par défaut) : une clé OpenRouter ne peut pas servir à autre chose.
+- Sans IA, la gateway reste saine et répond 503 : le dashboard n'en dépend pas pour démarrer.
 
-## Kubernetes (bonus)
+## 6. Tests
 
-Même application sur un cluster **Kind** local (un nœud = un conteneur Docker), manifests dans [`k8s/`](k8s/) :
+| Commande | Ce qui est testé |
+|---|---|
+| `make venv` | Crée l'environnement Python de développement (une fois) |
+| `make lint` | Style du code (ruff) |
+| `make test` | Tests unitaires (nettoyage, requêtes, application, gateway) |
+| `make test-int` | Tests d'intégration contre un vrai MySQL (schéma, import, requêtes) |
+| `make test-persistence` | **T7** : écrit une donnée, `down` / `up`, vérifie qu'elle est toujours là |
+| `make smoke` | **T1 à T5** sur la stack complète construite depuis zéro, puis suppression |
+
+Correspondance avec les tests du sujet :
+
+| Test | Vérification | Automatisé par |
+|---|---|---|
+| T1 Construction | Les images se construisent | `make smoke` |
+| T2 Démarrage | Tous les services démarrent | `make smoke` |
+| T3 État | Les conteneurs sont `healthy` | `make smoke` |
+| T4 Web | `/_stcore/health` et la page d'accueil répondent 200 | `make smoke` |
+| T5 Connexion | L'application joint la base par son nom de service et y lit les 1 500 offres, puis joint la gateway | `make smoke` |
+| T6 Filtres | Les filtres changent les indicateurs | en cours ([#45](https://github.com/Calixteair/ai-jobs-docker/issues/45)) |
+| T7 Persistance | Les données survivent à `down` / `up` | `make test-persistence` |
+| T8 Reconstruction | Tout se reconstruit depuis zéro | procédure du [§2](#2-arrêter-réinitialiser-reconstruire) ; `make smoke` reconstruit déjà toute la stack à chaque build de CI |
+
+Les mêmes commandes tournent dans la CI Jenkins à chaque PR ; les preuves sont dans [`rapport/preuves/`](rapport/preuves/).
+
+## 7. Environnements en ligne
+
+Le projet est aussi déployé sur un VPS, derrière un reverse proxy HTTPS.
+
+| Environnement | URL | Mis à jour par | Accès |
+|---|---|---|---|
+| **Staging** | https://ai-jobs-staging.calixteair.fr | chaque merge signé dans `dev` (automatique) | identifiant / mot de passe (un compte par membre et pour l'enseignant) |
+| **Prod Compose** | https://ai-jobs.calixteair.fr | un tag `vX.Y.Z` signé par le responsable devops | public |
+| **Prod Kubernetes** | https://ai-jobs-k8s.calixteair.fr | `deploy/k8s/deploy.sh vX.Y.Z` (manuel) | public |
+
+```mermaid
+flowchart LR
+    pr["Pull request"] -->|"tests seulement"| ci{{"Jenkins"}}
+    ci -->|"merge signé dans dev"| imgs["Images sur le registre<br/>:app-sha-commit…"]
+    imgs --> staging["Staging"]
+    dev["dev"] -->|"PR de release<br/>1 approbation"| main["main"]
+    main -->|"tag vX.Y.Z signé"| prod["Prod Compose"]
+    main -.->|"deploy.sh vX.Y.Z"| k8s["Prod Kubernetes"]
+```
+
+- Un merge par le bouton de GitHub n'est **pas** déployé : seuls les commits signés par le bot de revue
+  ou par le responsable devops partent en staging, et seul un tag signé part en production.
+- Les mots de passe de la base et la clé OpenRouter sont rangés dans un gestionnaire de secrets (OpenBao)
+  sur le VPS ; ils ne sont ni dans le dépôt ni dans Jenkins.
+- Détails : [`docs/VPS_SETUP.md`](docs/VPS_SETUP.md).
+
+## 8. Kubernetes (bonus)
+
+La même application tourne sur un cluster **Kind** (un nœud Kubernetes dans un conteneur Docker), avec les
+manifests de [`k8s/`](k8s/).
+
+**Prérequis** en plus de Docker : [`kind`](https://kind.sigs.k8s.io/docs/user/quick-start/#installation) et
+[`kubectl`](https://kubernetes.io/docs/tasks/tools/).
 
 ```bash
-make k8s-up       # crée le cluster, construit et charge les images (kind load), applique k8s/
-make k8s-status   # déploiements, pods, services, PVC, règles réseau du namespace ai-jobs
+make k8s-up       # crée le cluster, construit les images, les charge dans le nœud (kind load), applique k8s/
+make k8s-status   # déploiements, pods, services, PVC et règles réseau du namespace ai-jobs
 # http://localhost:30851
 make k8s-down     # supprime le cluster et ses données
 ```
-
-Prérequis : [`kind`](https://kind.sigs.k8s.io/) et `kubectl`. Les mêmes manifests tournent sur le VPS, à côté de la
-prod Compose : https://ai-jobs-k8s.calixteair.fr ([`docs/VPS_SETUP.md` §3.4](docs/VPS_SETUP.md#34-seconde-prod-kubernetes-bonus)).
-
-Correspondance avec Compose :
 
 | Compose | Kubernetes (`k8s/`) |
 |---|---|
 | `.env` | ConfigMap `ai-jobs-config` + Secrets `ai-jobs-db`, `ai-jobs-llm` (valeurs pédagogiques) |
 | service `db`, volume `mysql_data` | Deployment `mysql` (stratégie `Recreate`), PVC `mysql-data`, Service `mysql` |
 | service `app`, port 8501 | Deployment `app` (2 répliques, sondes sur `/_stcore/health`), Service NodePort 30851 |
-| service `gateway`, réseau `llm` | Deployment `gateway`, Service `gateway`, NetworkPolicy : seule l'app joint la gateway et la base |
+| service `gateway`, réseau interne | Deployment `gateway`, Service `gateway`, NetworkPolicy : seule l'app joint la gateway et la base |
 | healthcheck `db-healthcheck` | `startupProbe` et `readinessProbe` de MySQL |
 
-Les pods tournent sans root, sans privilèges supplémentaires ni jeton d'API Kubernetes.
-Pas de pod Ollama dans le cluster : en local, l'assistant IA s'affiche indisponible (ou passe par
-OpenRouter si une clé est mise dans le Secret `ai-jobs-llm`).
+- L'import réutilise l'image `db` : le CSV nettoyé et les scripts d'initialisation sont dans l'image,
+  donc une base vide est remplie à son premier démarrage, comme avec Compose.
+- Les pods tournent sans root, avec un système de fichiers en lecture seule, sans privilèges ni jeton d'API Kubernetes.
+- Pas de pod Ollama dans le cluster local : l'assistant y est indisponible, ou passe par OpenRouter si une clé
+  est mise dans le Secret `ai-jobs-llm`.
+- Les mêmes manifests servent à la prod Kubernetes du VPS ([`docs/VPS_SETUP.md` §3.4](docs/VPS_SETUP.md#34-seconde-prod-kubernetes-bonus)).
 
-## Workflow Git
+## 9. Organisation du dépôt
 
-`feature/<issue>-<slug>` → PR vers `dev` (staging) → PR vers `main` (production). Détails dans le [cadrage §6](docs/CADRAGE.md#6-stratégie-git).
+```
+.
+├── app/                      # application Streamlit (app.py, db.py, queries.py)
+├── data/                     # dataset brut ai_jobs_market_2025_2026.csv
+├── pipeline/                 # nettoyage du dataset (cleaning.py), exécuté au build de l'image db
+├── database/
+│   ├── Dockerfile            # image MySQL 8.4 + données nettoyées + scripts
+│   ├── scripts_initialisation/   # schéma et import, exécutés au premier démarrage
+│   ├── requetes/             # requêtes SQL du dashboard
+│   └── bin/                  # entrypoint, healthcheck, resynchronisation du schéma
+├── gateway/                  # gateway LLM (FastAPI) et son Dockerfile
+├── Dockerfile                # image de l'application
+├── compose.yaml              # orchestration locale (app, db, gateway, ollama)
+├── .env.example              # modèle de configuration, sans secret
+├── k8s/                      # bonus Kubernetes (Kind)
+├── deploy/                   # déploiement sur le VPS (staging, prod, prod Kubernetes)
+├── tests/                    # tests unitaires et d'intégration (pytest)
+├── scripts/                  # smoke tests T1–T5 et test de persistance T7
+├── docs/                     # cadrage, roadmap, documentation data, mise en place du VPS
+├── rapport/                  # rapport et preuves des tests
+├── Makefile                  # commandes communes (local et CI)
+└── Jenkinsfile               # pipeline CI/CD
+```
+
+## 10. Dépannage
+
+| Symptôme | Cause probable | Solution |
+|---|---|---|
+| `port is already allocated` sur 8501 | Port déjà utilisé sur la machine | Changer `APP_PORT` dans `.env`, puis ouvrir `http://localhost:<APP_PORT>` |
+| `Variable manquante, voir .env.example` | Fichier `.env` absent | `cp .env.example .env` |
+| Premier démarrage très long | Téléchargement d'Ollama et du modèle (profil `ia`) | Attendre (~9 min la première fois) ou mettre `COMPOSE_PROFILES=` dans `.env` |
+| `app` ne démarre pas, `db` « unhealthy » | Import en échec | `docker compose logs db`, puis `docker compose down -v && docker compose up --build` |
+| Page bloquée sur « Please wait… » derrière un proxy | WebSockets non relayés | Activer le support WebSocket du reverse proxy |
+| Assistant IA « indisponible » | Ollama pas encore prêt, ou profil `ia` désactivé | `docker compose ps ollama` ; le dashboard reste utilisable |
+
+## 11. Contribuer
+
+Branches `feature/<issue>-<titre>` → PR vers `dev` (staging) → PR de release vers `main` (production).
+Conventions, revue et CI : [`CONTRIBUTING.md`](CONTRIBUTING.md). Cadrage et planning :
+[`docs/CADRAGE.md`](docs/CADRAGE.md), [`docs/ROADMAP.md`](docs/ROADMAP.md).
+
+Projet réalisé en trinôme en 4e année à l'ESIEA (2026–2027) :
+[@Calixteair](https://github.com/Calixteair), [@OutSar](https://github.com/OutSar), [@mhmargaux](https://github.com/mhmargaux).
