@@ -21,6 +21,9 @@ SERIES_LIGHT = ("#257de0", "#f47230", "#00b894")  # bleu, orange, turquoise
 SERIES_DARK = ("#338ced", "#e76624", "#00a888")
 OTHER_COLOR = "#8a8a8a"  # valeur inattendue : gris neutre, jamais une teinte de série
 LABEL_IN_FILL = "#ffffff"  # texte posé sur une couleur de série
+# Écart à une référence : bleu au-dessus, rouge en dessous (deux teintes qui s'opposent)
+ABOVE_BELOW_LIGHT = ("#257de0", "#ec4647")
+ABOVE_BELOW_DARK = ("#338ced", "#eb6263")
 
 # Ordre de l'ENUM remote_work (01_schema.sql), du plus présentiel au plus distant
 REMOTE_WORK_ORDER = ("On-site", "Hybrid", "Fully Remote")
@@ -201,6 +204,11 @@ def salary_by_experience_chart(table: pd.DataFrame, dark: bool = False) -> go.Fi
             ),
         )
 
+    return _salary_columns_by_level(fig, list(table["niveau_experience"]))
+
+
+def _salary_columns_by_level(fig: go.Figure, levels: list[str]) -> go.Figure:
+    """Mise en page commune aux colonnes groupées par niveau d'expérience (deux séries)."""
     _base_layout(fig, height=380)
     fig.update_layout(
         barmode="group",
@@ -212,7 +220,6 @@ def salary_by_experience_chart(table: pd.DataFrame, dark: bool = False) -> go.Fi
     )
     # L'ordre des niveaux vient de la requête (experience_rank), pas de l'alphabet.
     # « Entry (0-2 yrs) » sur deux lignes : les quatre étiquettes tiennent sans se pencher.
-    levels = list(table["niveau_experience"])
     fig.update_xaxes(
         categoryorder="array",
         categoryarray=levels,
@@ -220,4 +227,79 @@ def salary_by_experience_chart(table: pd.DataFrame, dark: bool = False) -> go.Fi
         ticktext=[level.replace(" (", "<br>(") for level in levels],
     )
     fig.update_yaxes(rangemode="tozero", **SALARY_AXIS)
+    return fig
+
+
+# --------------------------------------------------------------------------- #
+# Analyses originales
+# --------------------------------------------------------------------------- #
+
+# Nom et rang de couleur de chaque type de rôle : fixes, même si un filtre en retire un
+ROLE_SERIES = {False: ("Autres rôles", 0), True: ("Rôles LLM", 1)}
+
+
+def llm_salary_by_experience_chart(table: pd.DataFrame, dark: bool = False) -> go.Figure:
+    """Salaire moyen des rôles LLM et des autres rôles, à niveau d'expérience égal.
+
+    Entrée : queries.llm_vs_other_by_experience. Deux colonnes par niveau ; un niveau où
+    un seul type de rôle existe n'en a qu'une.
+    """
+    colors = series_colors(dark)
+    fig = go.Figure()
+    for is_llm, (name, slot) in ROLE_SERIES.items():
+        rows = table[table["role_llm"] == is_llm]
+        if rows.empty:
+            continue
+        fig.add_bar(
+            name=name,
+            x=rows["niveau_experience"],
+            y=rows["salaire_moyen"],
+            marker_color=colors[slot],
+            customdata=rows[["prime_ia_moyenne", "nb_offres"]],
+            hovertemplate=(
+                f"<b>{name}</b> — " + "%{x}<br>"
+                "Salaire moyen : %{y:,.0f} $<br>"
+                "Prime IA moyenne : %{customdata[0]:.1f} %<br>"
+                "Offres : %{customdata[1]:,.0f}<extra></extra>"
+            ),
+        )
+    # dict.fromkeys : niveaux sans doublon, dans l'ordre de la requête
+    return _salary_columns_by_level(fig, list(dict.fromkeys(table["niveau_experience"])))
+
+
+SKILLS_PER_SIDE = 8  # compétences tracées de chaque côté quand elles sont trop nombreuses
+
+
+def skill_salary_gap_chart(
+    table: pd.DataFrame, dark: bool = False, top: int = SKILLS_PER_SIDE
+) -> go.Figure:
+    """Écart au salaire moyen des offres, par compétence (queries.salary_by_skill).
+
+    Barres de part et d'autre de zéro : à droite et en bleu, les compétences associées à
+    un salaire au-dessus de la moyenne ; à gauche et en rouge, en dessous. Au-delà de
+    2 × `top` compétences, seules les `top` premières et les `top` dernières sont tracées ;
+    le tableau de données les donne toutes.
+    """
+    shown = table if len(table) <= 2 * top else pd.concat([table.head(top), table.tail(top)])
+    above, below = ABOVE_BELOW_DARK if dark else ABOVE_BELOW_LIGHT
+    fig = go.Figure(
+        go.Bar(
+            orientation="h",
+            x=shown["ecart_pct"],
+            y=shown["competence"],
+            marker_color=[above if gap >= 0 else below for gap in shown["ecart_pct"]],
+            customdata=shown[["salaire_moyen", "nb_offres"]],
+            hovertemplate=(
+                "<b>%{y}</b><br>"
+                "%{x:+.1f} % par rapport au salaire moyen<br>"
+                "Salaire moyen : %{customdata[0]:,.0f} $<br>"
+                "Offres : %{customdata[1]:,.0f}<extra></extra>"
+            ),
+        )
+    )
+    _base_layout(fig, height=48 + BAR_SLOT_PX * len(shown))
+    fig.update_layout(bargap=0.3)
+    # La ligne du zéro est la référence : le salaire moyen des offres filtrées
+    fig.update_xaxes(nticks=5, ticksuffix=" %", zeroline=True, zerolinewidth=1)
+    fig.update_yaxes(autorange="reversed", ticksuffix="  ")
     return fig

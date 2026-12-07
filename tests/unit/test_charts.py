@@ -195,8 +195,162 @@ def test_experience_levels_keep_the_order_of_the_query():
 
 
 # --------------------------------------------------------------------------- #
+# Analyse n°1 : rôles LLM et autres rôles, par niveau d'expérience
+# --------------------------------------------------------------------------- #
+
+# Forme de queries.llm_vs_other_by_experience ; aucun rôle LLM au niveau Lead
+LLM_BY_LEVEL = pd.DataFrame(
+    {
+        "niveau_experience": [
+            "Entry (0-2 yrs)",
+            "Entry (0-2 yrs)",
+            "Mid (3-5 yrs)",
+            "Mid (3-5 yrs)",
+            "Lead (10+ yrs)",
+        ],
+        "role_llm": [False, True, False, True, False],
+        "nb_offres": [10, 4, 8, 6, 5],
+        "salaire_moyen": [100000.0, 110000.0, 150000.0, 180000.0, 250000.0],
+        "prime_ia_moyenne": [11.0, 9.0, 12.0, 8.5, 10.0],
+        "demand_score_moyen": [80.0, 90.0, 82.0, 93.0, 85.0],
+    }
+)
+
+
+def test_llm_chart_draws_one_series_per_kind_of_role():
+    fig = charts.llm_salary_by_experience_chart(LLM_BY_LEVEL)
+
+    other, llm = fig.data
+    assert (other.name, llm.name) == ("Autres rôles", "Rôles LLM")
+    assert list(other.x) == ["Entry (0-2 yrs)", "Mid (3-5 yrs)", "Lead (10+ yrs)"]
+    assert list(other.y) == [100000.0, 150000.0, 250000.0]
+    # Aucun rôle LLM en Lead : pas de colonne, plutôt qu'une colonne à zéro
+    assert list(llm.x) == ["Entry (0-2 yrs)", "Mid (3-5 yrs)"]
+    assert list(llm.y) == [110000.0, 180000.0]
+    assert fig.layout.barmode == "group"
+    assert fig.layout.showlegend is True
+
+
+def test_llm_chart_keeps_every_level_in_the_order_of_the_query():
+    fig = charts.llm_salary_by_experience_chart(LLM_BY_LEVEL)
+
+    assert list(fig.layout.xaxis.categoryarray) == [
+        "Entry (0-2 yrs)",
+        "Mid (3-5 yrs)",
+        "Lead (10+ yrs)",
+    ]
+    assert fig.layout.yaxis.rangemode == "tozero"
+
+
+def test_llm_chart_tooltip_carries_the_ai_premium_and_job_count():
+    _, llm = charts.llm_salary_by_experience_chart(LLM_BY_LEVEL).data
+
+    assert list(llm.customdata[0]) == [9.0, 4]  # prime IA moyenne, nombre d'offres
+    for expected in ("Salaire moyen", "Prime IA moyenne", "Offres"):
+        assert expected in llm.hovertemplate
+
+
+def test_a_kind_of_role_keeps_its_color_when_the_other_is_filtered_out():
+    full = {
+        series.name: series.marker.color
+        for series in charts.llm_salary_by_experience_chart(LLM_BY_LEVEL).data
+    }
+
+    (only,) = charts.llm_salary_by_experience_chart(LLM_BY_LEVEL[LLM_BY_LEVEL["role_llm"]]).data
+
+    assert only.name == "Rôles LLM"
+    assert only.marker.color == full["Rôles LLM"]
+    assert full["Rôles LLM"] != full["Autres rôles"]
+
+
+# --------------------------------------------------------------------------- #
+# Analyse n°2 : écart de salaire par compétence, de part et d'autre de zéro
+# --------------------------------------------------------------------------- #
+
+# Forme de queries.salary_by_skill : écart le plus favorable d'abord
+SKILL_GAPS = pd.DataFrame(
+    {
+        "competence": ["System Design", "Python", "Excel"],
+        "nb_offres": [60, 400, 55],
+        "salaire_moyen": [250000.0, 202000.0, 150000.0],
+        "ecart_pct": [25.0, 1.0, -25.0],
+    }
+)
+
+
+def many_skills(count: int) -> pd.DataFrame:
+    """`count` compétences « C1 », « C2 »… de l'écart le plus favorable au moins favorable."""
+    gaps = [float(count - 2 * rank) for rank in range(count)]
+    return pd.DataFrame(
+        {
+            "competence": [f"C{rank + 1}" for rank in range(count)],
+            "nb_offres": 50,
+            "salaire_moyen": [200000 + 1000 * gap for gap in gaps],
+            "ecart_pct": gaps,
+        }
+    )
+
+
+def test_skill_gap_bars_spread_on_both_sides_of_zero():
+    fig = charts.skill_salary_gap_chart(SKILL_GAPS)
+
+    (bars,) = fig.data
+    assert bars.orientation == "h"
+    assert list(bars.y) == ["System Design", "Python", "Excel"]
+    assert list(bars.x) == [25.0, 1.0, -25.0]
+    assert fig.layout.yaxis.autorange == "reversed"  # l'écart le plus favorable en haut
+    assert fig.layout.xaxis.zeroline is True  # le zéro est le salaire moyen des offres
+    assert fig.layout.xaxis.ticksuffix == " %"
+
+
+def test_skill_gap_color_tells_above_from_below_the_mean():
+    (bars,) = charts.skill_salary_gap_chart(SKILL_GAPS).data
+
+    above, below = charts.ABOVE_BELOW_LIGHT
+    assert list(bars.marker.color) == [above, above, below]
+    assert above != below
+
+
+def test_skill_gap_tooltip_carries_the_mean_salary_and_job_count():
+    (bars,) = charts.skill_salary_gap_chart(SKILL_GAPS).data
+
+    assert list(bars.customdata[0]) == [250000.0, 60]
+    for expected in ("Salaire moyen", "Offres"):
+        assert expected in bars.hovertemplate
+
+
+def test_skill_gap_chart_keeps_both_ends_of_a_long_ranking():
+    (bars,) = charts.skill_salary_gap_chart(many_skills(20), top=3).data
+
+    assert list(bars.y) == ["C1", "C2", "C3", "C18", "C19", "C20"]
+
+
+def test_skill_gap_chart_draws_every_skill_of_a_short_ranking():
+    """Jusqu'à 2 × top compétences, rien n'est retiré (aucune ne serait tracée deux fois)."""
+    (bars,) = charts.skill_salary_gap_chart(many_skills(6), top=3).data
+
+    assert list(bars.y) == ["C1", "C2", "C3", "C4", "C5", "C6"]
+
+
+def test_skill_gap_chart_accepts_an_empty_table():
+    """app.py construit la figure avant de savoir s'il reste des compétences."""
+    (bars,) = charts.skill_salary_gap_chart(SKILL_GAPS.head(0)).data
+
+    assert len(bars.x) == 0
+
+
+# --------------------------------------------------------------------------- #
 # Thème
 # --------------------------------------------------------------------------- #
+
+
+def test_dark_theme_changes_the_colors_of_the_analyses_too():
+    (bars,) = charts.skill_salary_gap_chart(SKILL_GAPS, dark=True).data
+    other, llm = charts.llm_salary_by_experience_chart(LLM_BY_LEVEL, dark=True).data
+
+    above, below = charts.ABOVE_BELOW_DARK
+    assert list(bars.marker.color) == [above, above, below]
+    assert (other.marker.color, llm.marker.color) == charts.SERIES_DARK[:2]
 
 
 def test_dark_theme_uses_the_colors_tuned_for_a_dark_background():

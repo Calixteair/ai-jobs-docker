@@ -4,8 +4,10 @@ La base est remplacée par une petite table jobs SQLite en mémoire : les requê
 queries.py s'y exécutent réellement, les KPI affichés se vérifient donc à la main.
 """
 
+import re
 from pathlib import Path
 
+import analyses
 import db
 import pytest
 import streamlit as st
@@ -24,7 +26,7 @@ CONFIG = db.DbConfig(
     retry_delay_s=0,
 )
 
-# Colonnes lues par les filtres et les KPI (experience_rank : tri des niveaux d'expérience)
+# Colonnes lues par les filtres, les KPI et les analyses (experience_rank : tri des niveaux)
 COLUMNS = (
     "job_id",
     "country",
@@ -36,7 +38,10 @@ COLUMNS = (
     "job_title",
     "annual_salary_usd",
     "demand_score",
+    "ai_salary_premium_pct",
+    "is_llm_role",
 )
+# Un seul rôle LLM : J1
 ROWS = [
     (
         "J1",
@@ -49,6 +54,8 @@ ROWS = [
         "LLM Engineer",
         200000,
         90,
+        8.0,
+        1,
     ),
     (
         "J2",
@@ -61,6 +68,8 @@ ROWS = [
         "Data Scientist",
         330000,
         70,
+        12.0,
+        0,
     ),
     (
         "J3",
@@ -73,6 +82,8 @@ ROWS = [
         "AI Engineer",
         100000,
         80,
+        10.0,
+        0,
     ),
     (
         "J4",
@@ -85,6 +96,8 @@ ROWS = [
         "AI Ethics Officer",
         150000,
         60,
+        11.0,
+        0,
     ),
 ]
 
@@ -160,6 +173,11 @@ def chart_titles(at: AppTest) -> list[str]:
 def table_under(at: AppTest, title: str):
     """Tableau « Voir les données » du graphique `title`."""
     return at.dataframe[chart_titles(at).index(title)].value
+
+
+def page_text(at: AppTest) -> str:
+    """Tout le texte Markdown de la page."""
+    return "\n".join(m.value for m in at.markdown)
 
 
 # --------------------------------------------------------------------------- #
@@ -355,9 +373,9 @@ def test_five_charts_are_drawn_each_with_its_data_table(connected):
     at = run_app()
 
     assert not at.exception
-    assert chart_titles(at) == [BY_JOB, BY_COUNTRY, REMOTE_WORK, SKILLS_CHART, BY_EXPERIENCE]
-    assert len(at.get("plotly_chart")) == 5
-    assert len(at.dataframe) == 5
+    charts_shown = chart_titles(at)[:5]  # les titres suivants sont ceux des analyses
+    assert charts_shown == [BY_JOB, BY_COUNTRY, REMOTE_WORK, SKILLS_CHART, BY_EXPERIENCE]
+    assert all(not table_under(at, title).empty for title in charts_shown)
 
 
 def test_charts_follow_the_filters(connected):
@@ -412,6 +430,7 @@ def test_no_chart_when_no_job_matches(connected):
     assert chart_titles(at) == []
     assert not at.get("plotly_chart")
     assert not at.dataframe
+    assert "Analyses originales" not in [subheader.value for subheader in at.subheader]
 
 
 def test_chart_without_data_says_so(connected):
@@ -421,5 +440,132 @@ def test_chart_without_data_says_so(connected):
     select(at, "countries", "India")
 
     assert not at.exception
-    assert len(at.get("plotly_chart")) == 4
+    assert len(at.get("plotly_chart")) == 5  # quatre graphiques sur cinq, et l'analyse n°1
     assert any("Aucune donnée à afficher" in info.value for info in at.info)
+
+
+# --------------------------------------------------------------------------- #
+# Analyses originales (issues #41, #42, #43) : les phrases d'interprétation sont
+# testées dans test_analyses.py, les requêtes dans test_queries_analyses.py
+# --------------------------------------------------------------------------- #
+
+LLM_QUESTION = "1. Les rôles LLM sont-ils mieux payés que les autres ?"
+SKILL_QUESTION = "2. Quelles compétences vont avec les meilleurs salaires ?"
+READING_BLOCKS = (
+    "**Données.**",
+    "**Traitement.**",
+    "**Interprétation**",
+    "**À lire avec prudence**",
+)
+
+
+@pytest.fixture
+def low_skill_threshold(monkeypatch):
+    """Avec quatre offres, aucune compétence n'atteint le seuil réel de l'analyse n°2."""
+    monkeypatch.setattr(analyses, "MIN_SKILL_OFFERS", 1)
+
+
+def test_two_analyses_follow_the_charts(connected, low_skill_threshold):
+    at = run_app()
+
+    assert not at.exception
+    assert "Analyses originales" in [subheader.value for subheader in at.subheader]
+    assert chart_titles(at)[5:] == [LLM_QUESTION, SKILL_QUESTION]
+    # Cinq graphiques et deux analyses, chacun avec son tableau de données
+    assert len(at.get("plotly_chart")) == 7
+    assert len(at.dataframe) == 7
+
+
+def test_each_analysis_separates_data_method_and_interpretation(connected, low_skill_threshold):
+    """Issue #43 : données, traitement, interprétation et réserves dans des blocs distincts."""
+    text = page_text(run_app())
+
+    for block in READING_BLOCKS:
+        assert text.count(block) == 2, block
+    assert "**Limites communes aux deux analyses**" in text
+
+
+def test_llm_analysis_compares_llm_roles_with_the_other_roles(connected):
+    at = run_app()
+
+    # J1 (200 k, prime 8 %) contre J2, J3 et J4 (193 333 $ en moyenne, prime 11 %)
+    text = page_text(at)
+    assert f"4{NBSP}offres retenues par les filtres, dont 1{NBSP}rôle LLM" in text
+    assert f"**200{NBSP}000{NBSP}\\$**, contre **193{NBSP}333{NBSP}\\$**" in text
+    assert f"**+3,4{NBSP}%**" in text
+    assert "pourtant plus faible" in text
+    assert table_under(at, LLM_QUESTION).to_dict("records") == [
+        {
+            "Niveau d'expérience": level,
+            "Type de rôle": role,
+            "Offres": 1,
+            "Salaire moyen ($)": salary,
+            "Prime IA moyenne (%)": premium,
+        }
+        for level, role, salary, premium in (
+            ("Entry (0-2 yrs)", "Autres rôles", 100000, 10.0),
+            ("Entry (0-2 yrs)", "Rôles LLM", 200000, 8.0),
+            ("Mid (3-5 yrs)", "Autres rôles", 150000, 11.0),
+            ("Lead (10+ yrs)", "Autres rôles", 330000, 12.0),
+        )
+    ]
+
+
+def test_dollar_amounts_are_not_read_as_formulas(connected, low_skill_threshold):
+    """Streamlit affiche comme une formule ce qui est entre deux « $ » non échappés."""
+    text = page_text(run_app())
+
+    assert "\\$" in text  # les analyses citent des montants
+    assert not re.search(r"(?<!\\)\$", text)
+
+
+def test_llm_analysis_follows_the_filters(connected):
+    at = run_app()
+
+    select(at, "experience_levels", "Entry (0-2 yrs)")  # J1 (LLM, 200 k) et J3 (100 k)
+
+    assert f"**+100,0{NBSP}%**" in page_text(at)
+
+
+def test_llm_analysis_says_when_only_one_kind_of_role_is_left(connected):
+    at = run_app()
+
+    select(at, "job_titles", "LLM Engineer")
+
+    assert not at.exception
+    assert "un seul type de rôle" in page_text(at)
+    assert f"1{NBSP}offre retenue par les filtres, dont 1{NBSP}rôle LLM" in page_text(at)
+
+
+def test_skill_analysis_drops_skills_asked_by_too_few_jobs(connected):
+    """Seuil réel : dix offres au moins. Python n'en a que trois, rien n'est comparé."""
+    at = run_app()
+
+    assert not at.exception
+    text = page_text(at)
+    assert "au moins 10 offres sont gardées : il en reste 0." in text
+    assert "Moins de deux compétences sont demandées par au moins 10 offres" in text
+    assert len(at.get("plotly_chart")) == 6  # l'analyse n°2 n'a pas de graphique
+
+
+def test_skill_analysis_compares_each_skill_with_the_mean_salary(connected, low_skill_threshold):
+    at = run_app()
+
+    # Salaire moyen des quatre offres : 195 k. Python = J1, J2, J3 (210 k) ; SQL = J1 (200 k)
+    assert table_under(at, SKILL_QUESTION).to_dict("records") == [
+        {
+            "Compétence": "Python",
+            "Offres": 3,
+            "Salaire moyen ($)": 210000,
+            "Écart à la moyenne (%)": 7.7,
+        },
+        {
+            "Compétence": "SQL",
+            "Offres": 1,
+            "Salaire moyen ($)": 200000,
+            "Écart à la moyenne (%)": 2.6,
+        },
+    ]
+    text = page_text(at)
+    assert "**Python** est associée au salaire moyen le plus élevé" in text
+    assert f"**+7,7{NBSP}%**" in text
