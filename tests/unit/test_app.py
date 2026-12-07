@@ -1,11 +1,16 @@
-"""Tests de l'interface (app/app.py) avec streamlit.testing, sans MySQL."""
+"""Tests de l'interface (app/app.py) avec streamlit.testing, sans MySQL.
+
+La base est remplacée par une petite table jobs SQLite en mémoire : les requêtes de
+queries.py s'y exécutent réellement, les KPI affichés se vérifient donc à la main.
+"""
 
 from pathlib import Path
 
 import db
 import pytest
 import streamlit as st
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
+from sqlalchemy.pool import StaticPool
 from streamlit.testing.v1 import AppTest
 
 APP = str(Path(__file__).resolve().parents[2] / "app" / "app.py")
@@ -19,6 +24,100 @@ CONFIG = db.DbConfig(
     retry_delay_s=0,
 )
 
+# Colonnes lues par les filtres et les KPI (experience_rank : tri des niveaux d'expérience)
+COLUMNS = (
+    "job_id",
+    "country",
+    "experience_level",
+    "experience_rank",
+    "industry",
+    "remote_work",
+    "job_category",
+    "job_title",
+    "annual_salary_usd",
+    "demand_score",
+)
+ROWS = [
+    (
+        "J1",
+        "USA",
+        "Entry (0-2 yrs)",
+        1,
+        "Finance",
+        "Hybrid",
+        "AI Engineering",
+        "LLM Engineer",
+        200000,
+        90,
+    ),
+    (
+        "J2",
+        "USA",
+        "Lead (10+ yrs)",
+        4,
+        "Healthcare",
+        "On-site",
+        "Data Science",
+        "Data Scientist",
+        330000,
+        70,
+    ),
+    (
+        "J3",
+        "France",
+        "Entry (0-2 yrs)",
+        1,
+        "Finance",
+        "Fully Remote",
+        "AI Engineering",
+        "AI Engineer",
+        100000,
+        80,
+    ),
+    (
+        "J4",
+        "India",
+        "Mid (3-5 yrs)",
+        2,
+        "Retail",
+        "Hybrid",
+        "Governance",
+        "AI Ethics Officer",
+        150000,
+        60,
+    ),
+]
+
+NBSP = " "
+
+
+def memory_engine():
+    # StaticPool : une seule connexion, partagée avec le fil d'exécution du script Streamlit
+    # (sinon chaque fil ouvrirait sa propre base en mémoire, vide).
+    engine = create_engine(
+        "sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False}
+    )
+    engine.connect().close()  # renseigne la version du serveur
+    return engine
+
+
+@pytest.fixture
+def engine():
+    """Base en mémoire avec quatre offres."""
+    engine = memory_engine()
+    with engine.begin() as conn:
+        conn.execute(text(f"CREATE TABLE jobs ({', '.join(COLUMNS)})"))
+        conn.execute(
+            text(f"INSERT INTO jobs VALUES ({', '.join(':' + c for c in COLUMNS)})"),
+            [dict(zip(COLUMNS, row, strict=True)) for row in ROWS],
+        )
+    return engine
+
+
+@pytest.fixture
+def connected(monkeypatch, engine):
+    monkeypatch.setattr(db, "connect", lambda: (engine, CONFIG))
+
 
 @pytest.fixture(autouse=True)
 def clear_connection_cache():
@@ -31,14 +130,24 @@ def run_app() -> AppTest:
     return AppTest.from_file(APP, default_timeout=30).run()
 
 
-def test_connected_app_shows_status(monkeypatch):
-    engine = create_engine("sqlite://")
-    engine.connect().close()  # renseigne la version du serveur
-    monkeypatch.setattr(db, "connect", lambda: (engine, CONFIG))
+def kpi_values(at: AppTest) -> dict[str, str]:
+    return {metric.label: metric.value for metric in at.metric}
 
+
+def select(at: AppTest, name: str, *values: str) -> AppTest:
+    return at.sidebar.multiselect(key=f"filter_{name}").set_value(list(values)).run()
+
+
+# --------------------------------------------------------------------------- #
+# Connexion
+# --------------------------------------------------------------------------- #
+
+
+def test_connected_app_shows_status(connected):
     at = run_app()
 
     assert not at.exception
+    assert not at.error
     assert "Base connectée" in at.sidebar.success[0].value
     assert CONFIG.password not in str(at.sidebar)
 
@@ -56,14 +165,14 @@ def test_unavailable_database_shows_message_and_retry(monkeypatch):
     assert at.button[0].label == "Réessayer"
 
 
-def test_retry_reconnects_once_database_is_back(monkeypatch):
+def test_retry_reconnects_once_database_is_back(monkeypatch, engine):
     calls = []
 
     def flaky():
         calls.append(1)
         if len(calls) == 1:
             raise db.DatabaseUnavailable("indisponible")
-        return create_engine("sqlite://"), CONFIG
+        return engine, CONFIG
 
     monkeypatch.setattr(db, "connect", flaky)
 
@@ -84,3 +193,124 @@ def test_missing_configuration_is_explained(monkeypatch):
 
     assert not at.exception
     assert "Configuration incomplète" in at.error[0].value
+
+
+def test_unreadable_data_shows_message_and_reconnects_on_retry(monkeypatch):
+    """Base joignable mais sans table jobs : message lisible, puis nouvelle connexion."""
+    calls = []
+
+    def connect():
+        calls.append(1)
+        return memory_engine(), CONFIG
+
+    monkeypatch.setattr(db, "connect", connect)
+
+    at = run_app()
+
+    assert not at.exception
+    assert "Lecture des données impossible" in at.error[0].value
+    assert not at.metric
+
+    at.button[0].click().run()
+
+    assert len(calls) == 2  # la connexion n'est pas restée en cache
+
+
+# --------------------------------------------------------------------------- #
+# Filtres (issue #28)
+# --------------------------------------------------------------------------- #
+
+
+def test_filters_offer_the_values_found_in_the_database(connected):
+    at = run_app()
+
+    filters = {widget.label: widget.options for widget in at.sidebar.multiselect}
+    assert filters == {
+        "Pays": ["France", "India", "USA"],
+        # De Entry à Lead (experience_rank), pas l'ordre alphabétique
+        "Niveau d'expérience": ["Entry (0-2 yrs)", "Mid (3-5 yrs)", "Lead (10+ yrs)"],
+        "Secteur": ["Finance", "Healthcare", "Retail"],
+        # Ordre alphabétique sous SQLite ; MySQL suit l'ordre de l'ENUM (On-site en premier)
+        "Mode de travail": ["Fully Remote", "Hybrid", "On-site"],
+        "Catégorie de métier": ["AI Engineering", "Data Science", "Governance"],
+        "Métier": ["AI Engineer", "AI Ethics Officer", "Data Scientist", "LLM Engineer"],
+    }
+    assert all(widget.value == [] for widget in at.sidebar.multiselect)
+
+
+def test_reset_button_clears_every_filter(connected):
+    at = run_app()
+    select(at, "countries", "USA")
+    select(at, "remote_work", "Hybrid")
+    assert kpi_values(at)["Offres"] == "1"
+
+    at.sidebar.button[0].click().run()
+
+    assert all(widget.value == [] for widget in at.sidebar.multiselect)
+    assert kpi_values(at)["Offres"] == "4"
+
+
+# --------------------------------------------------------------------------- #
+# KPI (issue #29)
+# --------------------------------------------------------------------------- #
+
+
+def test_kpis_cover_every_job_when_no_filter_is_set(connected):
+    at = run_app()
+
+    assert not at.exception
+    assert not at.warning
+    assert kpi_values(at) == {
+        "Offres": "4",
+        "Salaire annuel moyen": f"195{NBSP}000{NBSP}$",  # (200 + 330 + 100 + 150) k / 4
+        "Salaire annuel médian": f"175{NBSP}000{NBSP}$",  # milieu de 150 k et 200 k
+        "Score de demande moyen": f"75,0{NBSP}/{NBSP}100",  # (90 + 70 + 80 + 60) / 4
+    }
+
+
+def test_kpis_follow_a_filter(connected):
+    at = run_app()
+
+    select(at, "countries", "USA")
+
+    assert kpi_values(at) == {
+        "Offres": "2",
+        "Salaire annuel moyen": f"265{NBSP}000{NBSP}$",
+        "Salaire annuel médian": f"265{NBSP}000{NBSP}$",
+        "Score de demande moyen": f"80,0{NBSP}/{NBSP}100",
+    }
+
+
+def test_values_of_one_filter_are_alternatives(connected):
+    at = run_app()
+
+    select(at, "countries", "France", "India")
+
+    assert kpi_values(at)["Offres"] == "2"
+    assert kpi_values(at)["Salaire annuel moyen"] == f"125{NBSP}000{NBSP}$"
+
+
+def test_filters_are_combined(connected):
+    at = run_app()
+
+    select(at, "countries", "USA")
+    select(at, "experience_levels", "Lead (10+ yrs)")
+
+    assert kpi_values(at)["Offres"] == "1"
+    assert kpi_values(at)["Salaire annuel médian"] == f"330{NBSP}000{NBSP}$"
+
+
+def test_no_matching_job_is_explained_without_numbers(connected):
+    at = run_app()
+
+    select(at, "countries", "France")
+    select(at, "remote_work", "On-site")
+
+    assert not at.exception
+    assert "Aucune offre" in at.warning[0].value
+    assert kpi_values(at) == {
+        "Offres": "0",
+        "Salaire annuel moyen": "—",
+        "Salaire annuel médian": "—",
+        "Score de demande moyen": "—",
+    }
