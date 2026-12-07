@@ -1,0 +1,14 @@
+# DNS « mysql » dans le namespace : l'app s'y connecte par ce nom (DB_HOST de la ConfigMap).
+# ClusterIP : la base n'est joignable que depuis le cluster, jamais depuis l'extérieur.
+apiVersion: v1
+kind: Service
+metadata:
+  name: mysql
+  namespace: ai-jobs
+spec:
+  selector:
+    app.kubernetes.io/name: mysql
+  ports:
+    - name: mysql
+      port: 3306
+      targetPort: mysql

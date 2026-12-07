@@ -1,0 +1,6 @@
+# Toutes les ressources du projet vivent dans ce namespace : kubectl delete namespace ai-jobs
+# supprime tout (y compris le PVC de la base).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ai-jobs

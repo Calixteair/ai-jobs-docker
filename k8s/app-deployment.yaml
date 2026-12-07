@@ -1,0 +1,86 @@
+# Dashboard Streamlit, 2 répliques derrière le Service « app » : un pod supprimé est recréé
+# pendant que l'autre continue de répondre.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: app
+  namespace: ai-jobs
+  labels:
+    app.kubernetes.io/name: app
+    app.kubernetes.io/part-of: ai-jobs
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: app
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: app
+        app.kubernetes.io/part-of: ai-jobs
+        # Seuls les pods portant ce label peuvent joindre la gateway (networkpolicy.yaml)
+        ai-jobs/llm-client: "true"
+    spec:
+      automountServiceAccountToken: false
+      # Pas de variables d'environnement par Service (MYSQL_PORT=tcp://…) : les pods se trouvent par DNS
+      enableServiceLinks: false
+      securityContext:
+        # Utilisateur « app » créé dans le Dockerfile
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: app
+          image: ai-jobs-app:local
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8501
+          env:
+            - name: DB_HOST
+              valueFrom:
+                configMapKeyRef: {name: ai-jobs-config, key: DB_HOST}
+            - name: DB_PORT
+              valueFrom:
+                configMapKeyRef: {name: ai-jobs-config, key: DB_PORT}
+            - name: DB_NAME
+              valueFrom:
+                configMapKeyRef: {name: ai-jobs-config, key: MYSQL_DATABASE}
+            - name: LLM_GATEWAY_URL
+              valueFrom:
+                configMapKeyRef: {name: ai-jobs-config, key: LLM_GATEWAY_URL}
+            - name: DB_USER
+              valueFrom:
+                secretKeyRef: {name: ai-jobs-db, key: MYSQL_USER}
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: ai-jobs-db, key: MYSQL_PASSWORD}
+          securityContext:
+            allowPrivilegeEscalation: false
+            # Racine en lecture seule : Streamlit n'écrit que dans /tmp et ~/.streamlit (volumes ci-dessous)
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          # Même point de santé que le HEALTHCHECK du Dockerfile
+          readinessProbe:
+            httpGet: {path: /_stcore/health, port: http}
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet: {path: /_stcore/health, port: http}
+            initialDelaySeconds: 20
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 3
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+            - {name: streamlit, mountPath: /home/app/.streamlit}
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {cpu: "1", memory: 512Mi}
+      volumes:
+        - {name: tmp, emptyDir: {sizeLimit: 64Mi}}
+        - {name: streamlit, emptyDir: {sizeLimit: 1Mi}}

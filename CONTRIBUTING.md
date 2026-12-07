@@ -57,8 +57,11 @@ Exemples : `feat(app): filtres pays et secteur`, `fix(db): healthcheck en TCP`.
 
 1. `make lint test` passe en local.
 2. PR vers `dev`, description remplie (le modèle s'affiche automatiquement), `Closes #<n°>`.
-3. Carte en **In review**, un autre membre relit et approuve. Si la PR touche `Jenkinsfile`, `Makefile`, `deploy/`, `scripts/` ou `compose*.yaml`, GitHub demande en plus la review de Calixteair (`.github/CODEOWNERS`) : ces fichiers s'exécutent dans la CI de `dev` et `main`, qui a les accès de déploiement.
-4. CI verte et conversations résolues → merge, la branche est supprimée automatiquement.
+3. Carte en **In review**. Une fois la CI verte, le **bot de review** (`calixteair-reviewer`) relit la PR en quelques minutes avec un modèle de langage et poste sa review :
+   - **approuvée** : le bot merge lui-même dans `dev` (commit signé), puis le staging est redéployé ;
+   - **changements demandés** : corriger et pousser, le bot relit le nouveau commit ;
+   - **commentaire sans merge** : la PR touche un chemin de `.github/CODEOWNERS` (`Jenkinsfile`, `Makefile`, `deploy/`, `scripts/`, `compose*.yaml`, `.github/`), ou le diff est trop long : review de Calixteair obligatoire. Le code data (nettoyage, exploration) va dans `pipeline/`, pas dans `scripts/`, réservé aux scripts lancés par la CI.
+4. Personne ne merge dans `dev` à la main : seul un commit signé par le bot ou par Calixteair part en staging. Une relecture entre membres reste bienvenue (commentaires, questions) avant que le bot passe.
 
 ### CI : Jenkins
 
@@ -79,6 +82,10 @@ Relire une PR, c'est : comprendre le changement, lancer les commandes de test, v
 - Tests ajoutés, ou absence justifiée dans la PR.
 - Documentation à jour si le comportement change.
 - Preuve dans `rapport/preuves/` si la tâche sert un test T1–T8 du sujet.
+
+## Scripts de la base
+
+Les `*.sql` de `database/scripts_initialisation/` sont rejoués au démarrage de la base dès qu'ils changent, y compris sur le staging et la prod déjà créés ([VPS_SETUP §3.2](docs/VPS_SETUP.md#32-réinitialisation-des-données)). Ils doivent donc être **rejouables** : `DROP TABLE IF EXISTS` puis `CREATE`, insertion complète, et suppression d'une table renommée.
 
 ## Secrets
 

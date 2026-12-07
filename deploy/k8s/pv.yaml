@@ -1,0 +1,20 @@
+# Volume de la base à chemin fixe (et non un dossier pvc-<uuid> créé par local-path) : après une
+# recréation du cluster, le PVC mysql-data se relie aux mêmes fichiers. Sur l'hôte :
+# /home/calixteair/docker/projects/ai-jobs-k8s/data/mysql (créé par deploy.sh, propriétaire 999 = mysql).
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: mysql-data-vps
+spec:
+  capacity:
+    storage: 2Gi
+  accessModes: [ReadWriteOnce]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  # Réservé au PVC mysql-data du namespace ai-jobs
+  claimRef:
+    namespace: ai-jobs
+    name: mysql-data
+  hostPath:
+    path: /var/lib/ai-jobs-data/mysql
+    type: Directory

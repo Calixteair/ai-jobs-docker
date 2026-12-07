@@ -1,0 +1,12 @@
+# Stockage de la base : l'équivalent du volume nommé mysql_data de Compose. Il survit à la
+# suppression et à la recréation du pod MySQL (provisionné par local-path, la StorageClass de Kind).
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: mysql-data
+  namespace: ai-jobs
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 2Gi

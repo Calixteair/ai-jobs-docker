@@ -29,4 +29,8 @@ compose*.yaml
 report-integration.xml
 requirements-dev.txt
 pyproject.toml
+k8s
 scripts
+# pipeline/ : seul cleaning.py sert, au build de l'image de la base (étape de nettoyage)
+pipeline/*
+!pipeline/cleaning.py

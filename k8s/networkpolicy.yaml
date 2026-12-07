@@ -1,0 +1,38 @@
+# Équivalent du réseau Compose « llm » : seule l'app (label ai-jobs/llm-client) joint la gateway,
+# qui détient la clé OpenRouter. La base, ou un pod compromis du namespace, ne peut pas s'en servir.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: gateway-depuis-app-seulement
+  namespace: ai-jobs
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: gateway
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              ai-jobs/llm-client: "true"
+      ports:
+        - port: http
+---
+# Même logique pour la base : seuls l'app (et plus tard le Job d'import) la joignent.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: mysql-depuis-app-seulement
+  namespace: ai-jobs
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: mysql
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: app
+      ports:
+        - port: mysql
