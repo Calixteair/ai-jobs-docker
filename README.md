@@ -67,6 +67,18 @@ y importe les 1 500 offres. L'application attend que la base soit prête (health
 Raccourcis équivalents (si `make` est installé) : `make up` (démarre en arrière-plan et attend que tout soit sain),
 `make ps`, `make logs`, `make down`. `make help` liste toutes les commandes.
 
+**Ce que montre le dashboard** (une seule page, chiffres lus dans MySQL à chaque affichage) :
+
+- **Présentation** du projet et du dataset (offres, métiers, pays, compétences, période), état de la connexion à la base ;
+- **6 filtres** dans la barre latérale (pays, niveau d'expérience, secteur, mode de travail, catégorie de métier, métier) et un bouton de réinitialisation ;
+- **4 indicateurs** : nombre d'offres, salaire moyen, salaire médian, niveau de demande ;
+- **5 graphiques** : salaire par métier, salaire par pays, compétences les plus demandées, répartition du télétravail,
+  salaire par niveau d'expérience ; chacun avec son tableau de données ;
+- **2 analyses originales** avec leur interprétation et leurs limites : les rôles LLM sont-ils mieux payés,
+  et quelles compétences vont avec les salaires les plus hauts.
+
+Tout suit les filtres. Si la base ne répond plus, la page affiche un message clair et un bouton « Réessayer ».
+
 ## 2. Arrêter, réinitialiser, reconstruire
 
 | Besoin | Commande | Données |
@@ -159,14 +171,17 @@ L'application n'appelle jamais un modèle directement : elle passe par le servic
   est plafonné (`LLM_MAX_TOKENS`, 1024 par défaut) : une clé OpenRouter ne peut pas servir à autre chose.
 - Sans IA, la gateway reste saine et répond 503 : le dashboard n'en dépend pas pour démarrer.
 
+> L'assistant dans l'écran du dashboard est en cours ([#76](https://github.com/Calixteair/ai-jobs-docker/issues/76),
+> [#77](https://github.com/Calixteair/ai-jobs-docker/issues/77)) : la gateway est déployée et testée, l'interface ne l'appelle pas encore.
+
 ## 6. Tests
 
 | Commande | Ce qui est testé |
 |---|---|
 | `make venv` | Crée l'environnement Python de développement (une fois) |
 | `make lint` | Style du code (ruff) |
-| `make test` | Tests unitaires (nettoyage, requêtes, application, gateway) |
-| `make test-int` | Tests d'intégration contre un vrai MySQL (schéma, import, requêtes) |
+| `make test` | Tests unitaires (nettoyage, requêtes, graphiques, analyses, gateway) et tests d'interface du dashboard (`streamlit.testing.AppTest`) |
+| `make test-int` | Tests d'intégration contre un vrai MySQL : schéma, import, et chaque requête du dashboard comparée au même calcul fait en pandas |
 | `make test-persistence` | **T7** : écrit une donnée, `down` / `up`, vérifie qu'elle est toujours là |
 | `make smoke` | **T1 à T5** sur la stack complète construite depuis zéro, puis suppression |
 
@@ -179,7 +194,7 @@ Correspondance avec les tests du sujet :
 | T3 État | Les conteneurs sont `healthy` | `make smoke` |
 | T4 Web | `/_stcore/health` et la page d'accueil répondent 200 | `make smoke` |
 | T5 Connexion | L'application joint la base par son nom de service et y lit les 1 500 offres, puis joint la gateway | `make smoke` |
-| T6 Filtres | Les filtres changent les indicateurs | en cours ([#45](https://github.com/Calixteair/ai-jobs-docker/issues/45)) |
+| T6 Filtres | Les filtres changent les indicateurs, graphiques et analyses | `make test` (tests d'interface `AppTest`) ; essai dans l'application réelle : [`rapport/preuves/T6_filtres.txt`](rapport/preuves/T6_filtres.txt) |
 | T7 Persistance | Les données survivent à `down` / `up` | `make test-persistence` |
 | T8 Reconstruction | Tout se reconstruit depuis zéro | procédure du [§2](#2-arrêter-réinitialiser-reconstruire) ; `make smoke` reconstruit déjà toute la stack à chaque build de CI |
 
@@ -245,7 +260,8 @@ make k8s-down     # supprime le cluster et ses données
 
 ```
 .
-├── app/                      # application Streamlit (app.py, db.py, queries.py)
+├── app/                      # dashboard Streamlit : app.py (page), db.py (connexion), queries.py (SQL),
+│                             #   charts.py (graphiques), analyses.py (interprétations), formatting.py
 ├── data/                     # dataset brut ai_jobs_market_2025_2026.csv
 ├── pipeline/                 # nettoyage du dataset (cleaning.py), exécuté au build de l'image db
 ├── database/
