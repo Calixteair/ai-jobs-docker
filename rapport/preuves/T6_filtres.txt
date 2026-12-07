@@ -1,0 +1,52 @@
+# Test T6 — filtres (2026-12-07)
+# Essai dans l'application réelle : stack lancée par `make up`, page http://localhost:8501,
+# base MySQL 8.4.13. Aucune erreur affichée, à aucune étape.
+
+[T6] Valeurs lues sur la page (les quatre indicateurs clés)
+[T6] 1. Ouverture, aucun filtre                   : 1 500 offres | moyen 194 892 $ | médian 180 000 $ | demande 87,5 / 100
+[T6] 2. Pays = France                             :    66 offres | moyen 183 152 $ | médian 160 000 $ | demande 88,2 / 100
+[T6] 3. + Niveau d'expérience = Senior (6-9 yrs)  :     7 offres | moyen 192 571 $ | médian 193 000 $ | demande 90,1 / 100
+[T6] 4. Bouton « Réinitialiser les filtres »      : 1 500 offres | moyen 194 892 $ | médian 180 000 $ | demande 87,5 / 100
+
+[T6] Contre-vérification : les mêmes sélections en SQL direct sur la base
+[T6] aucun filtre : 1500 offres, salaire moyen 194892 $, demande 87.5
+[T6] Pays = France : 66 offres, salaire moyen 183152 $, demande 88.2
+[T6] Pays = France et Niveau = Senior (6-9 yrs) : 7 offres, salaire moyen 192571 $, demande 90.1
+
+[T6] Logs du service app (docker compose logs app) : requêtes envoyées à MySQL à chaque étape
+2026-12-07 13:59:18,980 INFO app : Requête filter_options exécutée en 5 ms
+2026-12-07 13:59:18,992 INFO app : Requête dataset_overview exécutée en 9 ms
+2026-12-07 13:59:18,998 INFO app : Requête kpis exécutée en 5 ms
+2026-12-07 13:59:19,007 INFO app : Requête salary_by_job exécutée en 7 ms
+2026-12-07 13:59:19,012 INFO app : Requête salary_by_country exécutée en 4 ms
+2026-12-07 13:59:19,016 INFO app : Requête remote_work_distribution exécutée en 3 ms
+2026-12-07 13:59:19,033 INFO app : Requête top_skills exécutée en 17 ms
+2026-12-07 13:59:19,039 INFO app : Requête salary_by_experience exécutée en 5 ms
+2026-12-07 13:59:19,110 INFO app : Requête llm_vs_other exécutée en 5 ms
+2026-12-07 13:59:19,115 INFO app : Requête llm_vs_other_by_experience exécutée en 4 ms
+2026-12-07 13:59:19,134 INFO app : Requête salary_by_skill exécutée en 18 ms
+2026-12-07 13:59:19,168 INFO app : Page affichée : 1500 offre(s), filtres : aucun
+2026-12-07 13:59:29,975 INFO app : Requête kpis exécutée en 8 ms
+2026-12-07 13:59:29,981 INFO app : Requête salary_by_job exécutée en 4 ms
+2026-12-07 13:59:29,986 INFO app : Requête salary_by_country exécutée en 4 ms
+2026-12-07 13:59:29,991 INFO app : Requête remote_work_distribution exécutée en 3 ms
+2026-12-07 13:59:30,001 INFO app : Requête top_skills exécutée en 9 ms
+2026-12-07 13:59:30,005 INFO app : Requête salary_by_experience exécutée en 3 ms
+2026-12-07 13:59:30,087 INFO app : Requête llm_vs_other exécutée en 5 ms
+2026-12-07 13:59:30,092 INFO app : Requête llm_vs_other_by_experience exécutée en 4 ms
+2026-12-07 13:59:30,097 INFO app : Requête salary_by_skill exécutée en 4 ms
+2026-12-07 13:59:30,130 INFO app : Page affichée : 66 offre(s), filtres : {'Pays': ['France']}
+2026-12-07 13:59:44,695 INFO app : Requête kpis exécutée en 6 ms
+2026-12-07 13:59:44,704 INFO app : Requête salary_by_job exécutée en 6 ms
+2026-12-07 13:59:44,709 INFO app : Requête salary_by_country exécutée en 5 ms
+2026-12-07 13:59:44,716 INFO app : Requête remote_work_distribution exécutée en 5 ms
+2026-12-07 13:59:44,719 INFO app : Requête top_skills exécutée en 3 ms
+2026-12-07 13:59:44,722 INFO app : Requête salary_by_experience exécutée en 2 ms
+2026-12-07 13:59:44,772 INFO app : Requête llm_vs_other exécutée en 3 ms
+2026-12-07 13:59:44,776 INFO app : Requête llm_vs_other_by_experience exécutée en 4 ms
+2026-12-07 13:59:44,782 INFO app : Requête salary_by_skill exécutée en 6 ms
+2026-12-07 13:59:44,803 INFO app : Page affichée : 7 offre(s), filtres : {'Pays': ['France'], "Niveau d'expérience": ['Senior (6-9 yrs)']}
+2026-12-07 13:59:59,156 INFO app : Page affichée : 1500 offre(s), filtres : aucun
+
+[T6] OK : les indicateurs suivent chaque filtre, les filtres se combinent, la réinitialisation
+[T6]      rend les 1 500 offres (étape 4 : aucune requête, résultats repris du cache)
