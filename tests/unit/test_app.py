@@ -88,7 +88,7 @@ ROWS = [
     ),
 ]
 
-NBSP = " "
+NBSP = "\N{NO-BREAK SPACE}"
 
 
 def memory_engine():
@@ -101,15 +101,29 @@ def memory_engine():
     return engine
 
 
+SKILLS = [(1, "Python"), (2, "SQL")]
+# Python : J1, J2, J3 ; SQL : J1 ; J4 ne demande aucune compétence
+JOB_SKILLS = [("J1", 1), ("J1", 2), ("J2", 1), ("J3", 1)]
+
+
 @pytest.fixture
 def engine():
-    """Base en mémoire avec quatre offres."""
+    """Base en mémoire avec quatre offres et deux compétences."""
     engine = memory_engine()
     with engine.begin() as conn:
         conn.execute(text(f"CREATE TABLE jobs ({', '.join(COLUMNS)})"))
         conn.execute(
             text(f"INSERT INTO jobs VALUES ({', '.join(':' + c for c in COLUMNS)})"),
             [dict(zip(COLUMNS, row, strict=True)) for row in ROWS],
+        )
+        conn.execute(text("CREATE TABLE skills (skill_id, name)"))
+        conn.execute(
+            text("INSERT INTO skills VALUES (:i, :n)"), [{"i": i, "n": n} for i, n in SKILLS]
+        )
+        conn.execute(text("CREATE TABLE job_skills (job_id, skill_id)"))
+        conn.execute(
+            text("INSERT INTO job_skills VALUES (:j, :s)"),
+            [{"j": j, "s": s} for j, s in JOB_SKILLS],
         )
     return engine
 
@@ -136,6 +150,16 @@ def kpi_values(at: AppTest) -> dict[str, str]:
 
 def select(at: AppTest, name: str, *values: str) -> AppTest:
     return at.sidebar.multiselect(key=f"filter_{name}").set_value(list(values)).run()
+
+
+def chart_titles(at: AppTest) -> list[str]:
+    """Titres des graphiques (titres de niveau 4), dans l'ordre d'affichage."""
+    return [m.value.removeprefix("#### ") for m in at.markdown if m.value.startswith("#### ")]
+
+
+def table_under(at: AppTest, title: str):
+    """Tableau « Voir les données » du graphique `title`."""
+    return at.dataframe[chart_titles(at).index(title)].value
 
 
 # --------------------------------------------------------------------------- #
@@ -314,3 +338,88 @@ def test_no_matching_job_is_explained_without_numbers(connected):
         "Salaire annuel médian": "—",
         "Score de demande moyen": "—",
     }
+
+
+# --------------------------------------------------------------------------- #
+# Visualisations (issue #30) : les figures elles-mêmes sont testées dans test_charts.py
+# --------------------------------------------------------------------------- #
+
+BY_JOB = "Quels métiers paient le plus ?"
+BY_COUNTRY = "Où les salaires sont-ils les plus élevés ?"
+REMOTE_WORK = "Sur site, hybride ou à distance ?"
+SKILLS_CHART = "Quelles compétences sont les plus demandées ?"
+BY_EXPERIENCE = "Combien l'expérience rapporte-t-elle ?"
+
+
+def test_five_charts_are_drawn_each_with_its_data_table(connected):
+    at = run_app()
+
+    assert not at.exception
+    assert chart_titles(at) == [BY_JOB, BY_COUNTRY, REMOTE_WORK, SKILLS_CHART, BY_EXPERIENCE]
+    assert len(at.get("plotly_chart")) == 5
+    assert len(at.dataframe) == 5
+
+
+def test_charts_follow_the_filters(connected):
+    at = run_app()
+
+    select(at, "countries", "USA")  # J1 (Hybrid, 200 k) et J2 (On-site, 330 k)
+
+    by_country = table_under(at, BY_COUNTRY)
+    assert by_country.to_dict("records") == [
+        {
+            "Pays": "USA",
+            "Offres": 2,
+            "Salaire moyen ($)": 265000,
+            "Salaire médian ($)": 265000,
+            "Salaire min ($)": 200000,
+            "Salaire max ($)": 330000,
+        }
+    ]
+    modes = table_under(at, REMOTE_WORK)
+    assert dict(zip(modes["Mode de travail"], modes["Part des offres (%)"], strict=True)) == {
+        "Hybrid": 50,
+        "On-site": 50,
+    }
+
+
+def test_experience_levels_stay_in_career_order(connected):
+    at = run_app()
+
+    levels = table_under(at, BY_EXPERIENCE)["Niveau d'expérience"]
+
+    assert list(levels) == ["Entry (0-2 yrs)", "Mid (3-5 yrs)", "Lead (10+ yrs)"]
+
+
+def test_table_values_are_rounded_for_display(connected):
+    at = run_app()
+
+    select(at, "countries", "USA", "France")  # J1, J2, J3 : SQL demandé par 1 offre sur 3
+
+    assert table_under(at, SKILLS_CHART).to_dict("records") == [
+        {"Compétence": "Python", "Offres": 3, "Part des offres (%)": 100.0},
+        {"Compétence": "SQL", "Offres": 1, "Part des offres (%)": 33.3},
+    ]
+
+
+def test_no_chart_when_no_job_matches(connected):
+    at = run_app()
+
+    select(at, "countries", "France")
+    select(at, "remote_work", "On-site")
+
+    assert not at.exception
+    assert chart_titles(at) == []
+    assert not at.get("plotly_chart")
+    assert not at.dataframe
+
+
+def test_chart_without_data_says_so(connected):
+    """J4 ne demande aucune compétence : rien à tracer, mais les autres graphiques restent."""
+    at = run_app()
+
+    select(at, "countries", "India")
+
+    assert not at.exception
+    assert len(at.get("plotly_chart")) == 4
+    assert any("Aucune donnée à afficher" in info.value for info in at.info)
