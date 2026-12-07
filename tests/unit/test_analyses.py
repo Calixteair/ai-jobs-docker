@@ -7,7 +7,16 @@ phrases citent les bons nombres et disent le bon sens (plus élevé, plus faible
 import analyses
 import pandas as pd
 import pytest
-from formatting import MINUS, NBSP, format_count, format_pct, format_signed_pct, format_usd
+from formatting import (
+    MINUS,
+    NBSP,
+    escape_markdown,
+    format_count,
+    format_pct,
+    format_period,
+    format_signed_pct,
+    format_usd,
+)
 
 
 def llm_table(rows: list[tuple]) -> pd.DataFrame:
@@ -52,6 +61,22 @@ def test_counts_agree_with_their_noun():
     assert format_count(0, "offre", "offres") == f"0{NBSP}offre"
     assert format_count(1, "offre", "offres") == f"1{NBSP}offre"
     assert format_count(1500, "offre", "offres") == f"1{NBSP}500{NBSP}offres"
+
+
+def test_markdown_characters_of_a_label_are_escaped():
+    assert escape_markdown("C*") == "C\\*"
+    assert escape_markdown("snake_case") == "snake\\_case"
+    assert escape_markdown("[beta] `x`") == "\\[beta\\] \\`x\\`"
+
+
+def test_an_ordinary_label_is_left_as_it_is():
+    assert escape_markdown("Cloud (AWS/GCP/Azure)") == "Cloud (AWS/GCP/Azure)"
+    assert escape_markdown("Entry (0-2 yrs)") == "Entry (0-2 yrs)"
+
+
+def test_posting_periods_are_written_as_a_month_and_a_year():
+    assert format_period("2026-03") == f"mars{NBSP}2026"
+    assert format_period("2025-12") == f"décembre{NBSP}2025"
 
 
 def test_percentages_use_a_decimal_comma():
@@ -183,6 +208,16 @@ def test_skills_interpretation_names_the_best_and_the_worst_paid_skills():
     assert format_usd(200000) in text  # la référence est citée
     assert "**Business Analysis** est associée au salaire moyen le plus bas" in text
     assert f"**{format_signed_pct(-30)}**" in text
+
+
+def test_skills_interpretation_keeps_its_formatting_whatever_the_skill_names():
+    """Un libellé du dataset avec « * » ou « _ » ne déplace pas le gras de la phrase."""
+    table = skill_table([("C*", 250000.0, 25.0), ("snake_case", 140000.0, -30.0)])
+
+    text = analyses.skills_interpretation(table, mean_salary=200000.0)
+
+    assert "**C\\*** est associée" in text
+    assert "**snake\\_case** est associée" in text
 
 
 def test_skills_interpretation_names_the_next_two_skills():

@@ -128,6 +128,21 @@ def connect(env: dict[str, str] | None = None) -> tuple[Engine, DbConfig]:
     return engine, config
 
 
+def is_alive(engine: Engine) -> bool:
+    """Vrai si la base répond encore à SELECT 1.
+
+    Une seule tentative, sans attente : l'application le demande à chaque affichage pour
+    que l'état « base connectée » ne reste pas affiché après un arrêt de MySQL.
+    """
+    try:
+        with engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+    except SQLAlchemyError as exc:
+        logger.warning("La base ne répond plus : %s", getattr(exc, "orig", None) or exc)
+        return False
+    return True
+
+
 def server_version(engine: Engine) -> str:
     """Version du serveur, lue par SQLAlchemy à la première connexion."""
     info = engine.dialect.server_version_info

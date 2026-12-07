@@ -8,7 +8,7 @@ Elles viennent des constats de docs/data/decisions_nettoyage.md.
 import math
 
 import pandas as pd
-from formatting import format_pct, format_signed_pct, format_usd
+from formatting import escape_markdown, format_pct, format_signed_pct, format_usd
 
 # --------------------------------------------------------------------------- #
 # Analyse n°1 : les rôles LLM sont-ils mieux payés ? (issue #41)
@@ -100,10 +100,12 @@ def llm_interpretation(overall: pd.DataFrame, by_level: pd.DataFrame) -> str | N
     if len(gaps) >= 2:
         lowest = gaps.loc[gaps["ecart_pct"].idxmin()]
         highest = gaps.loc[gaps["ecart_pct"].idxmax()]
+        low_level = escape_markdown(lowest["niveau_experience"])
+        high_level = escape_markdown(highest["niveau_experience"])
         sentences.append(
             f"À niveau d'expérience égal, l'écart de salaire va de "
-            f"{format_signed_pct(lowest['ecart_pct'])} ({lowest['niveau_experience']}) à "
-            f"{format_signed_pct(highest['ecart_pct'])} ({highest['niveau_experience']})."
+            f"{format_signed_pct(lowest['ecart_pct'])} ({low_level}) à "
+            f"{format_signed_pct(highest['ecart_pct'])} ({high_level})."
         )
     return " ".join(sentences)
 
@@ -129,8 +131,8 @@ SKILL_CAVEATS = (
 def skill_threshold(nb_offres: int) -> int:
     """Nombre minimal d'offres pour qu'une compétence entre dans l'analyse.
 
-    Une offre filtrée sur SKILL_SHARE (50 offres sur les 1 500), jamais moins de
-    MIN_SKILL_OFFERS : le seuil suit la taille de la sélection.
+    Une offre filtrée sur SKILL_SHARE, jamais moins de MIN_SKILL_OFFERS : le seuil suit
+    la taille de la sélection.
     """
     return max(MIN_SKILL_OFFERS, math.ceil(nb_offres / SKILL_SHARE))
 
@@ -143,6 +145,8 @@ def skills_interpretation(table: pd.DataFrame, mean_salary: float) -> str | None
     """
     if len(table) < 2:
         return None
+    # Les libellés viennent du dataset : échappés pour ne pas casser la mise en forme
+    table = table.assign(competence=table["competence"].map(escape_markdown))
     best = table.iloc[0]
     worst = table.iloc[-1]
     sentences = [
@@ -166,17 +170,31 @@ def skills_interpretation(table: pd.DataFrame, mean_salary: float) -> str | None
 
 
 # --------------------------------------------------------------------------- #
-# Limites communes aux deux analyses
+# Limites du dataset (page d'accueil, issue #27) et limites communes aux deux analyses
 # --------------------------------------------------------------------------- #
+
+# Chiffres de docs/data/decisions_nettoyage.md (K2, K5, K6). Ils sont écrits ici, mais
+# tests/integration/test_presentation_db.py les recalcule sur les données : si le dataset
+# change, ce test échoue au lieu de laisser une phrase fausse à l'écran.
+SALARY_CAP = "1,2"  # le salaire ne dépasse jamais 1,2 fois le maximum de la fourchette (K2)
+EARLY_2026_SHARE = "58,4 %"  # part des offres publiées de janvier à mars 2026 (K5)
+GLOBAL_OFFERS = 82  # offres sans pays, rangées sous « Global » (K6)
 
 DATASET_LIMITS = (
     "Le dataset est pédagogique et vraisemblablement généré : les salaires sont plafonnés "
-    "à 1,2 fois le maximum de la fourchette du métier. Les écarts décrivent ce jeu de "
-    "données, pas le marché réel.",
-    "58,4 % des offres datent de janvier à mars 2026 : les résultats reflètent surtout "
-    "cette période.",
+    f"à {SALARY_CAP} fois le maximum de la fourchette du métier. Les résultats décrivent ce "
+    "jeu de données, pas le marché réel.",
+    f"{EARLY_2026_SHARE} des offres datent de janvier à mars 2026 : les résultats reflètent "
+    "surtout cette période, et comparer 2025 et 2026 en nombre d'offres n'aurait pas de sens.",
     "Le niveau d'expérience utilisé est `experience_level` ; les années d'expérience du "
-    "dataset n'ont aucun lien avec lui et ne sont utilisées dans aucune analyse.",
+    "dataset n'ont aucun lien avec lui et ne servent à aucun calcul.",
+    f"{GLOBAL_OFFERS} offres n'ont pas de pays : elles sont regroupées sous « Global », "
+    "qui n'est pas un pays.",
+)
+
+ANALYSIS_LIMITS = (
     "Un filtre étroit laisse peu d'offres par groupe : une moyenne sur quelques offres "
     "varie beaucoup. L'effectif de chaque groupe est dans le tableau de données.",
+    "Les limites du dataset, en haut de page, valent aussi ici : les écarts décrivent ce "
+    "jeu de données, pas le marché réel.",
 )

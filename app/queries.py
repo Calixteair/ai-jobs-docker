@@ -295,6 +295,34 @@ def filter_options(conn: Connection) -> dict[str, list[str]]:
 
 
 # --------------------------------------------------------------------------- #
+# Présentation du dataset (page d'accueil) — issue #27
+# --------------------------------------------------------------------------- #
+
+OVERVIEW_SQL = """
+SELECT
+    COUNT(*)                        AS nb_offres,
+    COUNT(DISTINCT job_title)       AS nb_metiers,
+    COUNT(DISTINCT country)         AS nb_pays,
+    (SELECT COUNT(*) FROM skills)   AS nb_competences,
+    MIN(posting_period)             AS periode_debut,
+    MAX(posting_period)             AS periode_fin
+FROM jobs
+"""
+
+OVERVIEW_INT_COLUMNS = ["nb_offres", "nb_metiers", "nb_pays", "nb_competences"]
+
+
+def dataset_overview(conn: Connection) -> pd.DataFrame:
+    """Taille et période du dataset entier, sans filtre : une seule ligne.
+
+    Colonnes : nb_offres, nb_metiers, nb_pays (« Global » compris, voir K6), nb_competences,
+    periode_debut et periode_fin (AAAA-MM, None si la table est vide).
+    """
+    result = pd.read_sql(text(OVERVIEW_SQL), conn)
+    return result.astype(dict.fromkeys(OVERVIEW_INT_COLUMNS, "int64"))
+
+
+# --------------------------------------------------------------------------- #
 # Analyses originales — issues #41 (rôles LLM) et #42 (compétences et salaires)
 # --------------------------------------------------------------------------- #
 # Comme les graphiques : filtrables, non arrondies, valeurs des filtres en paramètres liés.
