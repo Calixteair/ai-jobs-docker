@@ -10,6 +10,19 @@ NBSP = unicodedata.lookup("NO-BREAK SPACE")
 MINUS = unicodedata.lookup("MINUS SIGN")  # « − », aussi large que « + », pas un trait d'union
 
 
+# Caractères que Markdown interprète (gras, italique, code, lien, barré)
+MARKDOWN_SPECIALS = "\\`*_[]~"
+
+
+def escape_markdown(value: str) -> str:
+    """Valeur venue des données, affichée telle quelle dans du Markdown.
+
+    Un libellé comme « C* » ou « snake_case » ne doit pas mettre le reste de la phrase en
+    gras ou en italique. Le « $ » n'est pas traité ici : app.py l'échappe pour tout texte.
+    """
+    return "".join(f"\\{char}" if char in MARKDOWN_SPECIALS else char for char in str(value))
+
+
 def format_int(value: float) -> str:
     """Entier : 194892.4 -> « 194 892 »."""
     return f"{value:,.0f}".replace(",", NBSP)
@@ -18,6 +31,28 @@ def format_int(value: float) -> str:
 def format_count(count: int, singular: str, plural: str) -> str:
     """Un nombre et son nom accordé : « 1 offre », « 327 offres » (0 et 1 au singulier)."""
     return f"{format_int(count)}{NBSP}{singular if count < 2 else plural}"
+
+
+MONTHS = (
+    "janvier",
+    "février",
+    "mars",
+    "avril",
+    "mai",
+    "juin",
+    "juillet",
+    "août",
+    "septembre",
+    "octobre",
+    "novembre",
+    "décembre",
+)
+
+
+def format_period(period: str) -> str:
+    """Mois d'une colonne posting_period : « 2026-03 » -> « mars 2026 »."""
+    year, month = period.split("-")
+    return f"{MONTHS[int(month) - 1]}{NBSP}{year}"
 
 
 def format_usd(value: float) -> str:

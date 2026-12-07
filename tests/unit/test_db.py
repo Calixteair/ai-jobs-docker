@@ -92,6 +92,21 @@ def test_wait_for_db_gives_up_after_max_retries(caplog):
     assert "tentative 3/3" in caplog.text
 
 
+def test_is_alive_when_the_database_answers():
+    assert db.is_alive(create_engine("sqlite://")) is True
+
+
+def test_is_not_alive_when_the_connection_fails(caplog):
+    """Une seule tentative, pas d'exception : l'application décide quoi afficher."""
+    engine = FlakyEngine(fail=1)
+
+    assert db.is_alive(engine) is False
+
+    assert engine.attempts == 1
+    assert "ne répond plus" in caplog.text
+    assert db.is_alive(engine) is True  # la base est revenue
+
+
 def test_server_version_is_read_after_connection():
     engine = create_engine("sqlite://")
     assert db.server_version(engine) == "inconnue"

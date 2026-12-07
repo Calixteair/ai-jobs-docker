@@ -4,14 +4,17 @@ La base est remplacée par une petite table jobs SQLite en mémoire : les requê
 queries.py s'y exécutent réellement, les KPI affichés se vérifient donc à la main.
 """
 
+import logging
 import re
 from pathlib import Path
 
 import analyses
 import db
 import pytest
+import queries
 import streamlit as st
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, event, text
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.pool import StaticPool
 from streamlit.testing.v1 import AppTest
 
@@ -40,6 +43,7 @@ COLUMNS = (
     "demand_score",
     "ai_salary_premium_pct",
     "is_llm_role",
+    "posting_period",
 )
 # Un seul rôle LLM : J1
 ROWS = [
@@ -56,6 +60,7 @@ ROWS = [
         90,
         8.0,
         1,
+        "2025-11",
     ),
     (
         "J2",
@@ -70,6 +75,7 @@ ROWS = [
         70,
         12.0,
         0,
+        "2026-01",
     ),
     (
         "J3",
@@ -84,6 +90,7 @@ ROWS = [
         80,
         10.0,
         0,
+        "2026-02",
     ),
     (
         "J4",
@@ -98,6 +105,7 @@ ROWS = [
         60,
         11.0,
         0,
+        "2026-03",
     ),
 ]
 
@@ -146,11 +154,27 @@ def connected(monkeypatch, engine):
     monkeypatch.setattr(db, "connect", lambda: (engine, CONFIG))
 
 
+@pytest.fixture
+def statements(engine):
+    """Requêtes SQL envoyées à la base, sans le SELECT 1 du contrôle de connexion."""
+    seen = []
+
+    @event.listens_for(engine, "before_cursor_execute")
+    def record(conn, cursor, statement, parameters, context, executemany):
+        if statement.strip() != "SELECT 1":
+            seen.append(statement)
+
+    return seen
+
+
 @pytest.fixture(autouse=True)
-def clear_connection_cache():
+def clear_caches():
+    """Connexion et résultats en cache ne passent pas d'un test à l'autre."""
     st.cache_resource.clear()
+    st.cache_data.clear()
     yield
     st.cache_resource.clear()
+    st.cache_data.clear()
 
 
 def run_app() -> AppTest:
@@ -204,7 +228,11 @@ def test_unavailable_database_shows_message_and_retry(monkeypatch):
 
     assert not at.exception
     assert "Base de données injoignable" in at.error[0].value
+    assert "L'application reste disponible" in at.error[0].value
     assert at.button[0].label == "Réessayer"
+    # État de la connexion dans la barre latérale : KO
+    assert "Base non connectée" in at.sidebar.error[0].value
+    assert not at.sidebar.success
 
 
 def test_retry_reconnects_once_database_is_back(monkeypatch, engine):
@@ -235,6 +263,49 @@ def test_missing_configuration_is_explained(monkeypatch):
 
     assert not at.exception
     assert "Configuration incomplète" in at.error[0].value
+    assert "Base non connectée" in at.sidebar.error[0].value
+
+
+def test_database_that_stops_answering_is_reported_at_the_next_display(
+    monkeypatch, connected, statements, caplog
+):
+    """MySQL arrêté après le démarrage : ni « Base connectée », ni résultats du cache."""
+    at = run_app()
+    first_display = len(statements)
+
+    monkeypatch.setattr(db, "is_alive", lambda engine: False)
+    at.run()
+
+    assert not at.exception
+    assert "Base de données injoignable" in at.error[0].value
+    assert "Base non connectée" in at.sidebar.error[0].value
+    assert not at.sidebar.success
+    assert not at.metric
+    assert "ne répond plus" in caplog.text  # trace dans les logs
+
+    monkeypatch.setattr(db, "is_alive", lambda engine: True)
+    at.button[0].click().run()
+
+    assert not at.error
+    assert kpi_values(at)["Offres"] == "4"
+    # Tout est relu dans la base : les résultats d'avant la coupure ont été oubliés
+    assert len(statements) == 2 * first_display
+
+
+def test_status_turns_to_disconnected_when_a_later_query_fails(monkeypatch, connected):
+    """La base lâche après l'affichage de « Base connectée » : l'état est remplacé."""
+
+    def kpis(conn, filters):
+        raise OperationalError("SELECT …", {}, ConnectionError("connexion coupée"))
+
+    monkeypatch.setattr(queries, "kpis", kpis)
+
+    at = run_app()
+
+    assert not at.exception
+    assert "Lecture des données impossible" in at.error[0].value
+    assert "Base non connectée" in at.sidebar.error[0].value
+    assert not at.sidebar.success  # jamais les deux états à la fois
 
 
 def test_unreadable_data_shows_message_and_reconnects_on_retry(monkeypatch):
@@ -569,3 +640,111 @@ def test_skill_analysis_compares_each_skill_with_the_mean_salary(connected, low_
     text = page_text(at)
     assert "**Python** est associée au salaire moyen le plus élevé" in text
     assert f"**+7,7{NBSP}%**" in text
+
+
+# --------------------------------------------------------------------------- #
+# Page d'accueil (issue #27) : contexte, source et limites du dataset
+# --------------------------------------------------------------------------- #
+
+
+def test_home_gives_context_source_and_limits_of_the_dataset(connected):
+    text = page_text(run_app())
+
+    for block in ("**Contexte.**", "**Source.**", "**Limites du dataset.**"):
+        assert block in text
+    assert "ai_jobs_market_2025_2026.csv" in text
+    for limit in analyses.DATASET_LIMITS:
+        assert limit in text
+
+
+def test_home_figures_are_read_in_the_database(connected):
+    text = page_text(run_app())
+
+    # J1 à J4 : 4 métiers, 3 pays, publiées de 2025-11 à 2026-03 ; 2 compétences
+    assert f"**4{NBSP}offres** publiées de novembre{NBSP}2025 à mars{NBSP}2026" in text
+    assert f"4{NBSP}métiers, 3{NBSP}pays (« Global » compris) et 2{NBSP}compétences" in text
+
+
+def test_home_figures_describe_the_whole_dataset_whatever_the_filters(connected):
+    at = run_app()
+
+    select(at, "countries", "USA")
+
+    assert kpi_values(at)["Offres"] == "2"
+    assert f"**4{NBSP}offres** publiées" in page_text(at)
+
+
+# --------------------------------------------------------------------------- #
+# Cache des requêtes (issue #32)
+# --------------------------------------------------------------------------- #
+
+
+def test_showing_the_same_page_again_does_not_query_the_database(connected, statements):
+    at = run_app()
+    first_display = len(statements)
+    assert first_display > 0
+
+    at.run()
+
+    assert not at.exception
+    assert len(statements) == first_display
+    assert kpi_values(at)["Offres"] == "4"
+
+
+def test_cache_key_includes_the_filters(connected, statements):
+    at = run_app()
+    without_filter = len(statements)
+
+    select(at, "countries", "USA")
+
+    # Nouveaux filtres : nouvelles requêtes, et un résultat différent de celui en cache
+    assert len(statements) > without_filter
+    assert kpi_values(at)["Offres"] == "2"
+
+
+def test_filters_already_seen_are_answered_by_the_cache(connected, statements):
+    at = run_app()
+    select(at, "countries", "USA")
+    seen = len(statements)
+
+    select(at, "countries")  # retour à « aucun filtre »
+    assert kpi_values(at)["Offres"] == "4"
+    select(at, "countries", "USA")
+    assert kpi_values(at)["Offres"] == "2"
+
+    assert len(statements) == seen
+
+
+def test_order_of_the_selected_values_does_not_change_the_cache_key(connected, statements):
+    at = run_app()
+    select(at, "countries", "USA", "France")
+    seen = len(statements)
+
+    select(at, "countries", "France", "USA")
+
+    assert kpi_values(at)["Offres"] == "3"
+    assert len(statements) == seen
+
+
+def test_logs_tell_which_queries_reached_the_database(connected, caplog):
+    """Issue #31 : une ligne par requête envoyée à MySQL, une ligne par affichage."""
+    caplog.set_level(logging.INFO, logger="app")
+
+    at = run_app()
+
+    first = [record.getMessage() for record in caplog.records if record.name == "app"]
+    assert any(message.startswith("Requête kpis exécutée en ") for message in first)
+    assert first[-1] == "Page affichée : 4 offre(s), filtres : aucun"
+
+    caplog.clear()
+    select(at, "countries", "USA")
+    select(at, "countries")
+
+    again = [record.getMessage() for record in caplog.records if record.name == "app"]
+    # Nouveaux filtres : des requêtes, puis la ligne de l'affichage. Retour à « aucun
+    # filtre » : le cache répond, il ne reste que la ligne de l'affichage.
+    assert again[0].startswith("Requête ")
+    assert again[-2:] == [
+        "Page affichée : 2 offre(s), filtres : {'Pays': ['USA']}",
+        "Page affichée : 4 offre(s), filtres : aucun",
+    ]

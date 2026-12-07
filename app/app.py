@@ -2,10 +2,12 @@
 
 Affichage uniquement : la connexion est dans db.py, les requêtes SQL dans queries.py,
 les figures Plotly dans charts.py, le texte des analyses dans analyses.py.
+Les résultats des requêtes sont gardés en cache (st.cache_data).
 Lancement : streamlit run app/app.py
 """
 
 import logging
+import time
 
 import analyses
 import charts
@@ -13,11 +15,11 @@ import db
 import pandas as pd
 import queries
 import streamlit as st
-from formatting import format_count, format_int, format_score, format_usd
+from formatting import format_count, format_int, format_period, format_score, format_usd
 from sqlalchemy.exc import SQLAlchemyError
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s : %(message)s")
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("app")  # __name__ vaudrait « __main__ » dans les logs
 
 st.set_page_config(page_title="AI Jobs Market 2025–2026", page_icon="📊", layout="wide")
 
@@ -62,6 +64,20 @@ ONE_DECIMAL = {"prime_ia_moyenne", "demand_score_moyen"}  # colonnes affichées 
 PLOTLY_CONFIG = {"displayModeBar": False}  # pas de barre d'outils au survol
 
 
+def show_text(text: str) -> None:
+    """Texte Markdown où « $ » reste un dollar.
+
+    Streamlit lit ce qui est entre deux « $ » comme une formule mathématique : tout texte
+    de la page passe par ici, qu'il cite un montant aujourd'hui ou non.
+    """
+    st.markdown(text.replace("$", "\\$"))
+
+
+def bullets(items: tuple) -> str:
+    """Liste à puces Markdown, une puce par élément."""
+    return "\n".join(f"- {item}" for item in items)
+
+
 def show_reading(
     data: str, method: str, interpretation: str | None, no_result: str, caveats: tuple
 ) -> None:
@@ -71,13 +87,12 @@ def show_reading(
     le lecteur voit toujours à quel niveau se situe une phrase. `no_result` remplace
     l'interprétation quand les offres filtrées ne permettent aucune comparaison.
     """
-    st.markdown(f"**Données.** {data}")
-    st.markdown(f"**Traitement.** {method}")
+    show_text(f"**Données.** {data}")
+    show_text(f"**Traitement.** {method}")
     with st.container(border=True):
-        st.markdown("**Interprétation**")
-        # « \$ » : sans cela Streamlit lit ce qui est entre deux « $ » comme une formule
-        st.markdown(no_result if interpretation is None else interpretation.replace("$", "\\$"))
-    st.markdown("**À lire avec prudence**\n" + "\n".join(f"- {caveat}" for caveat in caveats))
+        show_text("**Interprétation**")
+        show_text(no_result if interpretation is None else interpretation)
+    show_text("**À lire avec prudence**\n" + bullets(caveats))
 
 
 def show_chart(title: str, caption: str, figure, table: pd.DataFrame, columns: dict) -> None:
@@ -114,59 +129,130 @@ def show_figure(title: str, caption: str, figure, table: pd.DataFrame, columns: 
         )
 
 
+# --------------------------------------------------------------------------- #
+# Connexion et cache
+# --------------------------------------------------------------------------- #
+
+# Cache des résultats des requêtes (issue #32).
+# Les données ne changent pas pendant que l'application tourne : elles sont importées une
+# seule fois, à l'initialisation de la base, et l'application ne fait que lire. Un résultat
+# reste donc juste longtemps. Le TTL de dix minutes est un garde-fou : si la base est
+# réimportée sans que l'application redémarre (make db-reset, nouvelle image), un ancien
+# résultat disparaît au plus tard dix minutes après. C'est aussi assez long pour qu'une
+# démonstration, où l'on revient souvent sur les mêmes filtres, ne relance pas les requêtes.
+CACHE_TTL_S = 600
+# Les filtres se combinent : le nombre de résultats possibles est très grand, on borne la mémoire.
+CACHE_MAX_ENTRIES = 500
+
+DISCONNECTED = "Base non connectée"  # état affiché dans la barre latérale quand la base manque
+DB_ADVICE = (
+    "L'application reste disponible. Vérifiez que le service `db` est démarré "
+    "(`docker compose ps`, `docker compose logs db`), puis réessayez."
+)
+
+
 @st.cache_resource(show_spinner="Connexion à la base de données…")
 def get_connection():
     # Une exception n'est pas mise en cache : la connexion est retentée au prochain affichage.
     return db.connect()
 
 
+@st.cache_data(ttl=CACHE_TTL_S, max_entries=CACHE_MAX_ENTRIES, show_spinner=False)
+def run_query(_engine, _query, name: str, *args):
+    """Résultat de `_query`, une fonction de queries.py, gardé en cache.
+
+    Clé de cache : le nom de la fonction et ses arguments, donc les filtres (un objet
+    queries.Filters) et, selon la requête, une limite ou un seuil. `_engine` et `_query`
+    n'en font pas partie (le tiret bas les retire de la clé) : la connexion utilisée ne
+    change pas le résultat, et la fonction est déjà désignée par son nom.
+    Une requête qui échoue n'est pas mise en cache.
+    """
+    started = time.perf_counter()
+    with _engine.connect() as conn:
+        result = _query(conn, *args)
+    # Une ligne par requête réellement envoyée à MySQL : absente quand le cache a répondu
+    logger.info("Requête %s exécutée en %.0f ms", name, 1000 * (time.perf_counter() - started))
+    return result
+
+
+def forget_connection() -> None:
+    """Oublie la connexion et les résultats en cache : tout sera relu à la reconnexion.
+
+    Après une coupure, la base a pu être réinitialisée : un résultat d'avant la coupure
+    ne doit pas être réaffiché comme s'il venait d'elle.
+    """
+    get_connection.clear()
+    run_query.clear()
+
+
+def stop_on_database_error(title: str, detail: str) -> None:
+    """Message lisible et bouton « Réessayer », puis arrêt du script (issue #31).
+
+    Jamais de trace d'erreur brute. L'application reste disponible : un clic sur le bouton
+    relance le script, donc la connexion.
+    """
+    connection_status.error(DISCONNECTED)
+    st.error(f"**{title}** {detail}\n\n{DB_ADVICE}")
+    st.button("Réessayer")
+    st.stop()
+
+
 st.title("Marché de l'emploi IA 2025–2026")
 st.caption("Projet Docker 4A — Streamlit + MySQL, orchestrés par Docker Compose")
+
+# État de la connexion (issue #27), tout en haut de la barre latérale pour être visible dès
+# l'ouverture. Un seul emplacement : « Base connectée » y est remplacé par « Base non
+# connectée » si la base lâche plus bas dans le script, jamais les deux à la fois.
+connection_status = st.sidebar.empty()
 
 try:
     engine, config = get_connection()
 except db.DatabaseConfigError as exc:
+    # Pas de bouton « Réessayer » : il faut corriger la configuration et redémarrer le service
     logger.error("Configuration de la base invalide : %s", exc)
+    connection_status.error(DISCONNECTED)
     st.error(f"**Configuration incomplète.** {exc}")
     st.stop()
 except db.DatabaseUnavailable as exc:
     logger.error("Base indisponible : %s", exc)
-    st.error(
-        f"**Base de données injoignable.** {exc}\n\n"
-        "L'application reste disponible. Vérifiez que le service `db` est démarré "
-        "(`docker compose ps`, `docker compose logs db`), puis réessayez."
-    )
-    st.button("Réessayer")  # un clic relance le script, donc la connexion
-    st.stop()
+    stop_on_database_error("Base de données injoignable.", str(exc))
+
+# La connexion est gardée d'un affichage à l'autre et les résultats sont en cache : sans ce
+# contrôle (un SELECT 1), la page afficherait encore « Base connectée » et d'anciens
+# résultats après un arrêt de MySQL.
+if not db.is_alive(engine):
+    logger.error("La base ne répond plus : connexion et cache oubliés")
+    forget_connection()
+    stop_on_database_error("Base de données injoignable.", "Elle ne répond plus.")
 
 
 def read(query, *args):
-    """Exécute une fonction de queries.py sur une connexion du pool.
+    """Résultat d'une fonction de queries.py, lu dans le cache ou dans la base.
 
     Si la base lâche en cours de route (arrêt de MySQL, tables absentes), la page affiche
     un message et s'arrête proprement au lieu d'une trace d'erreur.
     """
     try:
-        with engine.connect() as conn:
-            return query(conn, *args)
+        return run_query(engine, query, query.__name__, *args)
     except SQLAlchemyError as exc:
         # exc.orig = erreur du pilote, sans la requête ni les paramètres
         logger.error("Lecture des données impossible : %s", getattr(exc, "orig", None) or exc)
-        get_connection.clear()  # la connexion sera refaite au prochain affichage
-        st.error(
-            "**Lecture des données impossible.** La base ne répond plus ou n'est pas "
-            "initialisée. Vérifiez le service `db` (`docker compose ps`, "
-            "`docker compose logs db`), puis réessayez."
+        forget_connection()
+        stop_on_database_error(
+            "Lecture des données impossible.", "La base ne répond plus ou n'est pas initialisée."
         )
-        st.button("Réessayer")
-        st.stop()
 
 
 # --------------------------------------------------------------------------- #
-# Barre latérale : filtres (issue #28), puis état de la connexion
+# Barre latérale : état de la connexion, puis filtres (issue #28)
 # --------------------------------------------------------------------------- #
 
 options = read(queries.filter_options)
+
+# La base a répondu et ses tables sont lisibles
+with connection_status.container():
+    st.success(f"Base connectée — MySQL {db.server_version(engine)}")
+    st.caption(f"{config.host}:{config.port} · base `{config.database}`")
 
 st.sidebar.header("Filtres")
 st.sidebar.caption("Un filtre laissé vide ne restreint rien. Les filtres se combinent entre eux.")
@@ -174,29 +260,40 @@ selection = {
     name: st.sidebar.multiselect(label, options[name], key=filter_key(name), placeholder="Tous")
     for name, label in FILTER_LABELS.items()
 }
-filters = queries.Filters(**selection)
+# Valeurs triées : « USA puis France » et « France puis USA » désignent les mêmes offres et
+# doivent donner la même clé de cache.
+filters = queries.Filters(**{name: sorted(values) for name, values in selection.items()})
 st.sidebar.button("Réinitialiser les filtres", on_click=reset_filters)
 
-st.sidebar.divider()
-st.sidebar.success(f"Base connectée — MySQL {db.server_version(engine)}")
-st.sidebar.caption(f"{config.host}:{config.port} · base `{config.database}`")
-
 # --------------------------------------------------------------------------- #
-# Présentation
+# Présentation (issue #27) : contexte, source et limites du dataset
 # --------------------------------------------------------------------------- #
 
-st.markdown(
-    """
-Cette application analyse **1 500 offres d'emploi** liées à l'intelligence artificielle
-(dataset *AI Jobs Market 2025–2026*) : métiers, salaires, localisation, télétravail,
-compétences demandées et niveau de demande.
-
-Les données sont lues dans la base MySQL ; le fichier CSV ne sert qu'à l'import initial.
-
-> Le dataset est un support pédagogique : les résultats ne constituent pas un recensement
-> exhaustif du marché réel.
-"""
+overview = read(queries.dataset_overview).iloc[0]
+period = (
+    f" publiées de {format_period(overview['periode_debut'])} "
+    f"à {format_period(overview['periode_fin'])}"
+    if overview["nb_offres"]
+    else ""
 )
+
+show_text(
+    "**Contexte.** Cette application analyse des offres d'emploi liées à l'intelligence "
+    "artificielle : métiers, salaires, localisation, télétravail, compétences demandées et "
+    "niveau de demande. C'est le rendu du projet Docker 4A : ce tableau de bord (Streamlit) "
+    "et sa base de données (MySQL) sont deux services lancés par Docker Compose."
+)
+show_text(
+    "**Source.** Dataset *AI Jobs Market 2025–2026* du sujet (fichier "
+    "`ai_jobs_market_2025_2026.csv`, 25 colonnes). Le fichier est nettoyé, puis importé dans "
+    "MySQL au premier démarrage de la base ; cette page ne lit que la base, jamais le "
+    "fichier. La base contient "
+    f"**{format_count(overview['nb_offres'], 'offre', 'offres')}**{period} : "
+    f"{format_count(overview['nb_metiers'], 'métier', 'métiers')}, "
+    f"{format_count(overview['nb_pays'], 'pays', 'pays')} (« Global » compris) et "
+    f"{format_count(overview['nb_competences'], 'compétence', 'compétences')}."
+)
+show_text("**Limites du dataset.**\n" + bullets(analyses.DATASET_LIMITS))
 
 # --------------------------------------------------------------------------- #
 # Indicateurs clés (issue #29) : calculés par MySQL sur les offres filtrées
@@ -303,8 +400,8 @@ if nb_offres:
 if nb_offres:
     llm_overall = read(queries.llm_vs_other, filters)
     llm_by_level = read(queries.llm_vs_other_by_experience, filters)
-    skill_threshold = analyses.skill_threshold(nb_offres)
-    by_skill = read(queries.salary_by_skill, filters, skill_threshold)
+    min_skill_offers = analyses.skill_threshold(nb_offres)
+    by_skill = read(queries.salary_by_skill, filters, min_skill_offers)
 
     st.subheader("Analyses originales")
     st.caption(
@@ -377,7 +474,7 @@ if nb_offres:
             data=(
                 "Table de liaison `job_skills` (une ligne par offre et par compétence), jointe "
                 f"aux offres retenues par les filtres ({format_int(nb_offres)}). Seules les "
-                f"compétences demandées par au moins {skill_threshold} offres sont gardées : "
+                f"compétences demandées par au moins {min_skill_offers} offres sont gardées : "
                 f"il en reste {len(by_skill)}."
             ),
             method=(
@@ -389,13 +486,15 @@ if nb_offres:
             ),
             interpretation=analyses.skills_interpretation(by_skill, kpi["salaire_moyen"]),
             no_result=(
-                f"Moins de deux compétences sont demandées par au moins {skill_threshold} "
+                f"Moins de deux compétences sont demandées par au moins {min_skill_offers} "
                 "offres retenues : il n'y a rien à comparer."
             ),
             caveats=analyses.SKILL_CAVEATS,
         )
 
-    st.markdown(
-        "**Limites communes aux deux analyses**\n"
-        + "\n".join(f"- {limit}" for limit in analyses.DATASET_LIMITS)
-    )
+    show_text("**Limites communes aux deux analyses**\n" + bullets(analyses.ANALYSIS_LIMITS))
+
+# Une ligne par affichage complet, après les lignes « Requête … » des requêtes réellement
+# envoyées à MySQL : si elle est seule, toute la page est venue du cache.
+active_filters = {FILTER_LABELS[name]: values for name, values in selection.items() if values}
+logger.info("Page affichée : %d offre(s), filtres : %s", nb_offres, active_filters or "aucun")
