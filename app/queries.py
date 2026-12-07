@@ -292,3 +292,91 @@ def filter_options(conn: Connection) -> dict[str, list[str]]:
         sql = f"SELECT {column} AS valeur FROM jobs GROUP BY {column} ORDER BY {order}"
         options[name] = [row.valeur for row in conn.execute(text(sql))]
     return options
+
+
+# --------------------------------------------------------------------------- #
+# Analyses originales — issues #41 (rôles LLM) et #42 (compétences et salaires)
+# --------------------------------------------------------------------------- #
+# Comme les graphiques : filtrables, non arrondies, valeurs des filtres en paramètres liés.
+
+
+def _llm_stats_sql(select: str = "", group_by: str = "", order_by: str = "") -> str:
+    """Effectif, salaire moyen, prime IA moyenne et demand score moyen par type de rôle.
+
+    is_llm_role vaut 1 pour les cinq métiers liés aux LLM (docs/data/dictionnaire_donnees.md).
+    Les fragments insérés sont des constantes du module ; {where} est rempli par filtered_query.
+    CAST en DOUBLE : moyennes exactes, comme dans KPI_SQL.
+    """
+    return f"""
+SELECT{select}
+    is_llm_role                                 AS role_llm,
+    COUNT(*)                                    AS nb_offres,
+    AVG(CAST(annual_salary_usd AS DOUBLE))      AS salaire_moyen,
+    AVG(CAST(ai_salary_premium_pct AS DOUBLE))  AS prime_ia_moyenne,
+    AVG(CAST(demand_score AS DOUBLE))           AS demand_score_moyen
+FROM jobs
+{{where}}
+GROUP BY {group_by}is_llm_role
+ORDER BY {order_by}is_llm_role
+"""
+
+
+LLM_VS_OTHER_SQL = _llm_stats_sql()
+# Tri par experience_rank (Entry = 1 … Lead = 4), puis autres rôles avant rôles LLM
+LLM_VS_OTHER_BY_EXPERIENCE_SQL = _llm_stats_sql(
+    select=" experience_level AS niveau_experience,",
+    group_by="experience_level, ",
+    order_by="MIN(experience_rank), ",
+)
+
+# Les offres filtrées d'abord (CTE), puis leurs compétences par la table de liaison, comme
+# TOP_SKILLS_SQL. L'écart compare le salaire moyen des offres qui demandent la compétence
+# au salaire moyen de toutes les offres filtrées. HAVING écarte les compétences trop rares :
+# une moyenne sur quelques offres ne dit rien.
+SALARY_BY_SKILL_SQL = """
+WITH offres AS (
+    SELECT job_id, CAST(annual_salary_usd AS DOUBLE) AS salaire FROM jobs {where}
+)
+SELECT
+    s.name          AS competence,
+    COUNT(*)        AS nb_offres,
+    AVG(o.salaire)  AS salaire_moyen,
+    100 * (AVG(o.salaire) - (SELECT AVG(salaire) FROM offres))
+        / (SELECT AVG(salaire) FROM offres) AS ecart_pct
+FROM offres AS o
+JOIN job_skills AS js ON js.job_id = o.job_id
+JOIN skills AS s ON s.skill_id = js.skill_id
+GROUP BY s.skill_id, s.name
+HAVING COUNT(*) >= :seuil
+ORDER BY ecart_pct DESC, competence
+"""
+
+
+def llm_vs_other(conn: Connection, filters: Filters) -> pd.DataFrame:
+    """Rôles LLM comparés aux autres rôles sur les offres filtrées (analyse n°1).
+
+    Colonnes : role_llm (booléen), nb_offres, salaire_moyen, prime_ia_moyenne,
+    demand_score_moyen. Une ligne par type de rôle présent, les autres rôles d'abord.
+    """
+    result = _read(conn, LLM_VS_OTHER_SQL, filters, ["nb_offres"])
+    return result.astype({"role_llm": "bool"})
+
+
+def llm_vs_other_by_experience(conn: Connection, filters: Filters) -> pd.DataFrame:
+    """La même comparaison à niveau d'expérience égal, de Entry à Lead (analyse n°1).
+
+    Colonnes : niveau_experience, puis celles de llm_vs_other. Un niveau sans rôle LLM
+    (ou sans autre rôle) n'a qu'une ligne.
+    """
+    result = _read(conn, LLM_VS_OTHER_BY_EXPERIENCE_SQL, filters, ["nb_offres"])
+    return result.astype({"role_llm": "bool"})
+
+
+def salary_by_skill(conn: Connection, filters: Filters, min_offers: int = 50) -> pd.DataFrame:
+    """Salaire moyen des offres qui demandent chaque compétence (analyse n°2).
+
+    Colonnes : competence, nb_offres, salaire_moyen, ecart_pct (écart en % au salaire
+    moyen des offres filtrées). Seules les compétences demandées par au moins `min_offers`
+    offres filtrées sont gardées ; l'écart le plus favorable d'abord.
+    """
+    return _read(conn, SALARY_BY_SKILL_SQL, filters, ["nb_offres"], seuil=int(min_offers))

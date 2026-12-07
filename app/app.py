@@ -1,17 +1,19 @@
 """Dashboard AI Jobs Market 2025–2026 — interface Streamlit.
 
 Affichage uniquement : la connexion est dans db.py, les requêtes SQL dans queries.py,
-les figures Plotly dans charts.py.
+les figures Plotly dans charts.py, le texte des analyses dans analyses.py.
 Lancement : streamlit run app/app.py
 """
 
 import logging
 
+import analyses
 import charts
 import db
 import pandas as pd
 import queries
 import streamlit as st
+from formatting import format_count, format_int, format_score, format_usd
 from sqlalchemy.exc import SQLAlchemyError
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s : %(message)s")
@@ -30,7 +32,6 @@ FILTER_LABELS = {
     "job_titles": "Métier",
 }
 
-NBSP = "\N{NO-BREAK SPACE}"  # un nombre n'est jamais coupé en fin de ligne
 NO_VALUE = "—"  # KPI sans valeur : aucune offre ne correspond aux filtres
 
 
@@ -42,20 +43,6 @@ def filter_key(name: str) -> str:
 def reset_filters() -> None:
     for name in FILTER_LABELS:
         st.session_state[filter_key(name)] = []
-
-
-def format_int(value: float) -> str:
-    """Entier à la française : 194892.4 -> « 194 892 »."""
-    return f"{value:,.0f}".replace(",", NBSP)
-
-
-def format_usd(value: float) -> str:
-    return f"{format_int(value)}{NBSP}$"
-
-
-def format_score(value: float) -> str:
-    """Score sur 100 à une décimale, virgule décimale : 87.46 -> « 87,5 / 100 »."""
-    return f"{value:.1f}".replace(".", ",") + f"{NBSP}/{NBSP}100"
 
 
 def dark_theme() -> bool:
@@ -71,24 +58,51 @@ SALARY_COLUMNS = {
     "salaire_min": "Salaire min ($)",
     "salaire_max": "Salaire max ($)",
 }
+ONE_DECIMAL = {"prime_ia_moyenne", "demand_score_moyen"}  # colonnes affichées à une décimale
 PLOTLY_CONFIG = {"displayModeBar": False}  # pas de barre d'outils au survol
 
 
+def show_reading(
+    data: str, method: str, interpretation: str | None, no_result: str, caveats: tuple
+) -> None:
+    """Le texte d'une analyse, en quatre blocs séparés (issue #43).
+
+    Ce qui vient des données, le calcul effectué, ce qu'on en conclut, et les réserves :
+    le lecteur voit toujours à quel niveau se situe une phrase. `no_result` remplace
+    l'interprétation quand les offres filtrées ne permettent aucune comparaison.
+    """
+    st.markdown(f"**Données.** {data}")
+    st.markdown(f"**Traitement.** {method}")
+    with st.container(border=True):
+        st.markdown("**Interprétation**")
+        # « \$ » : sans cela Streamlit lit ce qui est entre deux « $ » comme une formule
+        st.markdown(no_result if interpretation is None else interpretation.replace("$", "\\$"))
+    st.markdown("**À lire avec prudence**\n" + "\n".join(f"- {caveat}" for caveat in caveats))
+
+
 def show_chart(title: str, caption: str, figure, table: pd.DataFrame, columns: dict) -> None:
-    """Un graphique avec son titre, sa légende et son tableau de données repliable.
+    """Un graphique sous son titre (voir show_figure)."""
+    st.markdown(f"#### {title}")
+    show_figure(title, caption, figure, table, columns)
+
+
+def show_figure(title: str, caption: str, figure, table: pd.DataFrame, columns: dict) -> None:
+    """Un graphique avec sa légende et son tableau de données repliable.
 
     Le tableau donne les mêmes valeurs que le graphique : rien n'est lisible seulement
-    au survol. `columns` choisit les colonnes du tableau et leur en-tête.
+    au survol. `columns` choisit les colonnes du tableau et leur en-tête ; `title` sert
+    de texte de remplacement au graphique.
     """
-    st.markdown(f"#### {title}")
     st.caption(caption)
     if table.empty:
         st.info("Aucune donnée à afficher pour ces filtres.")
         return
     st.plotly_chart(figure, width="stretch", config=PLOTLY_CONFIG, alt=f"{title}. {caption}")
     with st.expander("Voir les données"):
-        # Salaires à l'unité, pourcentages à une décimale : l'arrondi relève de l'affichage
-        decimals = {name: 1 if name.endswith("_pct") else 0 for name in columns}
+        # Salaires à l'unité, pourcentages et scores à une décimale : arrondir relève de l'affichage
+        decimals = {
+            name: 1 if name in ONE_DECIMAL or name.endswith("_pct") else 0 for name in columns
+        }
         shown = table[list(columns)].round(decimals).rename(columns=columns)
         numeric = shown.select_dtypes("number").columns
         st.dataframe(
@@ -281,4 +295,107 @@ if nb_offres:
             {"niveau_experience": "Niveau d'expérience"} | SALARY_COLUMNS,
         )
 
-st.info("Analyses originales : à venir.")
+# --------------------------------------------------------------------------- #
+# Analyses originales (issues #41, #42, #43) : une question, puis ce qui vient des
+# données, le calcul effectué et ce qu'on en conclut, toujours dans cet ordre
+# --------------------------------------------------------------------------- #
+
+if nb_offres:
+    llm_overall = read(queries.llm_vs_other, filters)
+    llm_by_level = read(queries.llm_vs_other_by_experience, filters)
+    skill_threshold = analyses.skill_threshold(nb_offres)
+    by_skill = read(queries.salary_by_skill, filters, skill_threshold)
+
+    st.subheader("Analyses originales")
+    st.caption(
+        "Deux questions que les graphiques ci-dessus ne tranchent pas. Chaque analyse sépare "
+        "les données utilisées, le calcul effectué et ce qu'on peut en conclure. "
+        "Elles suivent les filtres, comme le reste de la page."
+    )
+
+    # Analyse n°1 (issue #41)
+    question = "1. Les rôles LLM sont-ils mieux payés que les autres ?"
+    nb_llm = int(llm_overall.loc[llm_overall["role_llm"], "nb_offres"].sum())
+    role_names = {is_llm: name for is_llm, (name, _) in charts.ROLE_SERIES.items()}
+    st.markdown(f"#### {question}")
+    left, right = st.columns(2, gap="large")
+    with left:
+        show_figure(
+            question,
+            "Salaire annuel moyen des rôles LLM et des autres rôles, à niveau d'expérience égal.",
+            charts.llm_salary_by_experience_chart(llm_by_level, dark),
+            llm_by_level.assign(type_role=llm_by_level["role_llm"].map(role_names)),
+            {
+                "niveau_experience": "Niveau d'expérience",
+                "type_role": "Type de rôle",
+                "nb_offres": "Offres",
+                "salaire_moyen": "Salaire moyen ($)",
+                "prime_ia_moyenne": "Prime IA moyenne (%)",
+            },
+        )
+    with right:
+        show_reading(
+            data=(
+                f"{format_count(nb_offres, 'offre retenue', 'offres retenues')} par les filtres, "
+                f"dont {format_count(nb_llm, 'rôle LLM', 'rôles LLM')} (colonne `is_llm_role`). "
+                "Mesures : `annual_salary_usd`, `ai_salary_premium_pct` et `experience_level`."
+            ),
+            method=(
+                "Moyenne du salaire annuel et de la prime IA par type de rôle, puis par niveau "
+                "d'expérience (`GROUP BY` exécuté par MySQL). Écart = (moyenne des rôles LLM "
+                "− moyenne des autres rôles) / moyenne des autres rôles."
+            ),
+            interpretation=analyses.llm_interpretation(llm_overall, llm_by_level),
+            no_result=(
+                "Les offres retenues ne contiennent qu'un seul type de rôle : "
+                "il n'y a rien à comparer."
+            ),
+            caveats=analyses.LLM_CAVEATS,
+        )
+
+    # Analyse n°2 (issue #42)
+    question = "2. Quelles compétences vont avec les meilleurs salaires ?"
+    st.markdown(f"#### {question}")
+    left, right = st.columns(2, gap="large")
+    with left:
+        show_figure(
+            question,
+            "Écart entre le salaire moyen des offres qui demandent la compétence et le salaire "
+            "moyen de toutes les offres retenues : à droite en bleu au-dessus, à gauche en "
+            "rouge en dessous.",
+            charts.skill_salary_gap_chart(by_skill, dark),
+            by_skill,
+            {
+                "competence": "Compétence",
+                "nb_offres": "Offres",
+                "salaire_moyen": "Salaire moyen ($)",
+                "ecart_pct": "Écart à la moyenne (%)",
+            },
+        )
+    with right:
+        show_reading(
+            data=(
+                "Table de liaison `job_skills` (une ligne par offre et par compétence), jointe "
+                f"aux offres retenues par les filtres ({format_int(nb_offres)}). Seules les "
+                f"compétences demandées par au moins {skill_threshold} offres sont gardées : "
+                f"il en reste {len(by_skill)}."
+            ),
+            method=(
+                "Salaire moyen des offres qui demandent la compétence, comparé au salaire moyen "
+                "de toutes les offres retenues. Écart = (moyenne de la compétence − moyenne "
+                f"générale) / moyenne générale. Au-delà de {2 * charts.SKILLS_PER_SIDE} "
+                f"compétences, le graphique ne trace que les {charts.SKILLS_PER_SIDE} écarts les "
+                f"plus hauts et les {charts.SKILLS_PER_SIDE} plus bas ; le tableau les donne tous."
+            ),
+            interpretation=analyses.skills_interpretation(by_skill, kpi["salaire_moyen"]),
+            no_result=(
+                f"Moins de deux compétences sont demandées par au moins {skill_threshold} "
+                "offres retenues : il n'y a rien à comparer."
+            ),
+            caveats=analyses.SKILL_CAVEATS,
+        )
+
+    st.markdown(
+        "**Limites communes aux deux analyses**\n"
+        + "\n".join(f"- {limit}" for limit in analyses.DATASET_LIMITS)
+    )
