@@ -48,10 +48,10 @@ def test_context_is_built_from_the_query_results():
     context = assistant.build_context({}, KPI, {"by_job": BY_JOB})
 
     assert f"- Métier 0 : offres 12 ; salaire moyen 300{NBSP}000{NBSP}$" in context
-    # Huit métiers au plus, signalés comme un extrait
-    assert "(8 sur 12)" in context
-    assert "Métier 7" in context
-    assert "Métier 8" not in context
+    # Six métiers au plus, signalés comme un extrait
+    assert "(6 sur 12)" in context
+    assert "Métier 5" in context
+    assert "Métier 6" not in context
 
 
 def test_ranking_keeps_both_ends():

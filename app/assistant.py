@@ -28,9 +28,9 @@ MAX_LABEL_CHARS = 60
 MAX_QUESTION_CHARS = 500
 
 SUMMARY_TASK = (
-    "Résume en cinq à huit phrases ce que montrent ces données : indicateurs clés, métiers et "
-    "pays les mieux payés, modes de travail, compétences demandées, effet de l'expérience. "
-    "Cite les chiffres. Termine par une précaution de lecture."
+    "Résume ces données en quatre à six phrases courtes, une idée par phrase : salaire moyen, "
+    "métier et pays les mieux payés, compétence la plus demandée, effet de l'expérience. Cite "
+    "quelques chiffres clés sans recopier les listes. Termine par une précaution de lecture."
 )
 
 # Colonne d'un résultat de queries.py -> (libellé, mise en forme) dans le contexte
@@ -41,7 +41,7 @@ VALUE_COLUMNS = {
     "salaire_moyen": ("salaire moyen", format_usd),
     "salaire_median": ("salaire médian", format_usd),
     "prime_ia_moyenne": ("prime IA moyenne", format_pct),
-    "ecart_pct": ("écart au salaire moyen de la sélection", format_signed_pct),
+    "ecart_pct": ("écart", format_signed_pct),
 }
 
 
@@ -58,10 +58,10 @@ class Section:
 
 # Dans l'ordre de la page ; un résultat absent ou vide est sauté
 SECTIONS = (
-    Section("by_job", "Salaire annuel par métier, du mieux au moins payé", "metier", 8),
-    Section("by_country", "Salaire annuel par pays, du mieux au moins payé", "pays", 8),
+    Section("by_job", "Salaire annuel par métier, du mieux au moins payé", "metier", 6),
+    Section("by_country", "Salaire annuel par pays, du mieux au moins payé", "pays", 6),
     Section("remote_work", "Modes de travail", "mode_travail", 5),
-    Section("skills", "Compétences les plus demandées", "competence", 10),
+    Section("skills", "Compétences les plus demandées", "competence", 8),
     Section("by_experience", "Salaire annuel par niveau d'expérience", "niveau_experience", 6),
     Section("llm", "Rôles LLM comparés aux autres rôles", "type_role", 2),
     Section(

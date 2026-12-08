@@ -23,8 +23,9 @@ MODES = ("auto", "ollama", "openrouter")  # mêmes modes que la gateway
 FALSE_VALUES = ("0", "false", "no", "non", "off")
 # Réponse courte : un résumé ou une réponse à une question, pas un rapport. La gateway
 # plafonne de toute façon (LLM_MAX_TOKENS, 1024 par défaut).
-MAX_TOKENS = 500
-TEMPERATURE = 0.2  # réponses factuelles : peu de variation d'une fois à l'autre
+MAX_TOKENS = 350
+# Assez bas pour rester factuel ; à 0,2 le petit modèle local répétait la même phrase en boucle
+TEMPERATURE = 0.5
 CONNECT_TIMEOUT_S = 3.0  # gateway absente : on le sait vite
 
 
