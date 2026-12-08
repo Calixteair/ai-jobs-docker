@@ -35,6 +35,10 @@ pipeline {
     timestamps()
   }
 
+  parameters {
+    booleanParam(name: 'TEST_IA', defaultValue: false, description: 'Lancer le test IA (Ollama) sur ce build')
+  }
+
   environment {
     REGISTRY = 'registry.calixteair.fr/ai-jobs'
   }
@@ -115,6 +119,22 @@ pipeline {
           }
         }
 
+        stage('Test IA (Ollama)') {
+          // Génération réelle par la gateway (qwen2.5:0.5b sur CPU). Pas à chaque PR (voir testIa()) :
+          // le test « IA indisponible », lui, tourne à chaque build dans le smoke.
+          when { expression { testIa() } }
+          options { timeout(time: 20, unit: 'MINUTES') }
+          steps {
+            // Le volume <projet>_ollama_models reste dans dind entre deux builds : le modèle n'est
+            // téléchargé qu'au premier build de chaque exécuteur (cache).
+            sh '''
+              export COMPOSE_PROJECT_NAME="ai-jobs-ia-$EXECUTOR_NUMBER"
+              cp .env.example .env
+              make test-ia
+            '''
+          }
+        }
+
         stage('Scan de secrets (gitleaks)') {
           steps { scanSecrets() }
         }
@@ -155,6 +175,12 @@ pipeline {
       }
     }
   }
+}
+
+// Test IA : dev, main, case TEST_IA cochée, ou PR qui modifie un fichier dont il dépend
+boolean testIa() {
+  List iaPaths = ['gateway/**', 'compose.yaml', 'scripts/test_ia.sh', 'Makefile', 'Jenkinsfile']
+  return params.TEST_IA || env.BRANCH_NAME in ['dev', 'main'] || (env.CHANGE_ID && touches(changedFiles(), iaPaths))
 }
 
 // dev, main et les tags vX.Y.Z publient ; les autres branches s'arrêtent aux tests

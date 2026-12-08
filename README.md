@@ -183,7 +183,8 @@ L'application n'appelle jamais un modèle directement : elle passe par le servic
 | `make test` | Tests unitaires (nettoyage, requêtes, graphiques, analyses, gateway) et tests d'interface du dashboard (`streamlit.testing.AppTest`) |
 | `make test-int` | Tests d'intégration contre un vrai MySQL : schéma, import, et chaque requête du dashboard comparée au même calcul fait en pandas |
 | `make test-persistence` | **T7** : écrit une donnée, `down` / `up`, vérifie qu'elle est toujours là |
-| `make smoke` | **T1 à T5** sur la stack complète construite depuis zéro, puis suppression |
+| `make smoke` | **T1 à T5** sur la stack complète construite depuis zéro, puis suppression ; vérifie aussi l'**IA indisponible** : sans Ollama ni clé OpenRouter, la gateway reste saine et répond 503 (modes `ollama` et `auto`), le dashboard répond toujours 200 |
+| `make test-ia` | **IA de bout en bout** : gateway + Ollama (profil `ia`, `qwen2.5:0.5b`), une vraie génération en mode `ollama` (réponse 200, en-tête `X-LLM-Backend: ollama`), sans aucune clé. Aucun port publié ; le modèle reste dans le volume `<projet>_ollama_models` (cache), `IA_RESET=1` le supprime |
 | `make test-rebuild` | **T8** : supprime conteneurs, volumes et images, reconstruit sans cache, vérifie les 1 500 offres et la réponse de l'application (~1 min 30) |
 
 Correspondance avec les tests du sujet :
@@ -199,8 +200,15 @@ Correspondance avec les tests du sujet :
 | T7 Persistance | Les données survivent à `down` / `up` | `make test-persistence` | [`T7_persistance.txt`](rapport/preuves/T7_persistance.txt) |
 | T8 Reconstruction | Tout se reconstruit depuis zéro et les 1 500 offres sont réimportées | `make test-rebuild` (procédure du [§2](#2-arrêter-réinitialiser-reconstruire)) | [`T8_reconstruction.txt`](rapport/preuves/T8_reconstruction.txt) |
 
-Les mêmes commandes tournent dans la CI Jenkins à chaque PR, sauf `make test-rebuild` : reconstruire sans cache
-retélécharge tous les paquets, il ne tourne donc que sur `dev`, `main` et les tags (les PR ont déjà T1 avec `make smoke`).
+Les mêmes commandes tournent dans la CI Jenkins à chaque PR, sauf deux, trop longues ou dépendantes du réseau :
+- `make test-rebuild` : reconstruire sans cache retélécharge tous les paquets ; il ne tourne que sur `dev`, `main`
+  et les tags (les PR ont déjà T1 avec `make smoke`) ;
+- `make test-ia` : ne tourne que sur `dev`, `main`, les PR qui modifient la gateway, `compose.yaml`,
+  le `Makefile`, le `Jenkinsfile` ou `scripts/test_ia.sh`, et les builds lancés avec le paramètre `TEST_IA`.
+  Durée mesurée dans Jenkins : 2 min 21 s au premier build (image et modèle à télécharger), 36 s ensuite (modèle en cache).
+  En local : 22 s avec le modèle en cache, 35 s sans le modèle (~400 Mo), ~16 min au tout premier
+  lancement (image `ollama/ollama` de 5 Go à télécharger).
+
 Les preuves sont dans [`rapport/preuves/`](rapport/preuves/).
 
 ## 7. Environnements en ligne
@@ -279,7 +287,7 @@ make k8s-down     # supprime le cluster et ses données
 ├── k8s/                      # bonus Kubernetes (Kind)
 ├── deploy/                   # déploiement sur le VPS (staging, prod, prod Kubernetes)
 ├── tests/                    # tests unitaires et d'intégration (pytest)
-├── scripts/                  # smoke tests T1–T5, test de persistance T7, reconstruction T8
+├── scripts/                  # smoke tests T1–T5, persistance T7, reconstruction T8, test IA de bout en bout
 ├── docs/                     # cadrage, roadmap, documentation data, mise en place du VPS
 ├── rapport/                  # rapport et preuves des tests
 ├── Makefile                  # commandes communes (local et CI)
