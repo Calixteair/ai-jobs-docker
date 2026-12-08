@@ -23,6 +23,8 @@ L'application tient dans le dossier `app/` : six modules Python, environ 1 600 l
 | `charts.py` | Sept graphiques, chacun une fonction `tableau → figure Plotly` | Aucun accès à la base |
 | `analyses.py` | Texte d'interprétation des deux analyses, seuils, limites affichées | Aucun accès à la base |
 | `formatting.py` | Nombres écrits à la française (`194 892 $`, `+8,6 %`, `mars 2026`) | — |
+| `llm.py` | Appel à la gateway IA : configuration, streaming, délai maximal, erreurs lisibles | Aucun affichage, aucun prompt |
+| `assistant.py` | Contexte envoyé au modèle (extrait borné des résultats) et messages ; prompt système dans `prompts/` | Aucun accès à la base ni au réseau |
 
 Le trajet d'une donnée est toujours le même :
 
@@ -213,6 +215,46 @@ La page ne laisse pas croire que ses résultats décrivent le marché réel. Les
 
 Les trois chiffres cités (1,2 ; 58,4 % ; 82) sont recalculés sur la base par un test d'intégration, lancé par la CI à chaque PR : si le dataset change, le test échoue au lieu de laisser une phrase fausse sur la page.
 
+### 9.7 Assistant IA
+
+En bas de page, une zone « Assistant IA » propose deux actions : **résumer la sélection** (indicateurs, graphiques et analyses pour les filtres actifs) et **poser une question** libre sur ces résultats. Cette section décrit la partie application ; la gateway, l'emplacement du modèle et le choix de `qwen2.5` sont dans la partie devops (Extension 2).
+
+**Trajet d'une demande.**
+
+```
+clic ──► app.py ──► assistant.py : contexte = extrait des résultats déjà lus dans MySQL (cache)
+                         │
+                         ▼
+                    llm.py ──► gateway:8000 /v1/chat/completions (mode auto) ──► Ollama ou OpenRouter
+                         │
+page ◄── texte affiché au fil de l'eau (streaming), sans interprétation Markdown
+```
+
+| Élément | Choix | Pourquoi |
+|---|---|---|
+| Client | `llm.py`, sur le modèle de `db.py` : configuration par variables d'environnement (`LLM_GATEWAY_URL`, `AI_ENABLED`, `LLM_MODE`, `LLM_TIMEOUT`), une seule exception (`LlmError`) au message lisible | L'interface ne connaît ni l'API ni ses erreurs ; aucune trace d'erreur n'atteint la page |
+| Contexte | Filtres actifs, quatre indicateurs, puis les premières lignes de chaque résultat (6 métiers, 6 pays, 8 compétences…), au plus 3 500 caractères | Les chiffres viennent de MySQL, comme ceux des graphiques ; le CSV n'est jamais lu. Un petit modèle local a une fenêtre de contexte courte |
+| Prompt système | Fichier versionné `app/prompts/assistant_systeme.txt` (numéro de version en commentaire) | Il se relit et se modifie comme du code, et chaque changement passe en revue |
+| Consignes au modèle | Français, texte simple, uniquement les données fournies, dire quand elles ne suffisent pas, signaler les groupes de moins de 10 offres, pas de causalité, jamais de SQL ni de code | Limiter les réponses inventées et rappeler les limites du dataset (§9.6) |
+| Déclenchement | Uniquement sur un clic ; la réponse est gardée tant que les filtres ne changent pas | Streamlit réexécute tout le script à chaque interaction : sans cela, chaque clic relancerait une génération de plusieurs secondes |
+| Attente | Indicateur « L'assistant rédige sa réponse… », texte affiché au fil de l'eau | La première phrase apparaît avant la fin de la génération |
+| Mention | « Réponse générée par un modèle de langage, peut contenir des erreurs » au-dessus des boutons, et le backend qui a répondu (`ollama` ou `openrouter`) sous la réponse | Le modèle peut être local ou distant selon l'environnement |
+
+**Sécurité.**
+- **Pas de SQL généré.** Le modèle ne reçoit que des résultats déjà calculés ; sa réponse est seulement affichée, jamais exécutée. Un test vérifie qu'une réponse contenant `DROP TABLE jobs` n'envoie aucune requête à la base.
+- **Contexte borné.** 3 500 caractères pour les données, 500 pour la question, 60 par libellé ; la gateway plafonne en plus la longueur des réponses.
+- **Injection de consignes (prompt injection).** Les libellés du dataset et la question sont des données : retours à la ligne, caractères de contrôle et chevrons retirés, puis placés entre balises `<donnees>` et `<question>` que le prompt système désigne comme des données, jamais des instructions. Cela réduit le risque sans l'annuler : un modèle de langage peut toujours suivre une consigne glissée dans une question. L'impact reste limité, car le modèle n'a accès à rien d'autre que ce contexte, ne déclenche aucune action et ne voit aucun secret (la clé OpenRouter reste dans la gateway).
+- **Affichage.** La réponse est affichée telle quelle : ni lien, ni image, ni HTML, ni formule interprétés. Une image glissée dans une réponse ne peut donc pas faire charger une adresse externe par le navigateur.
+
+**Dégradation.** Avec `AI_ENABLED=false`, la zone affiche « Assistant IA désactivé » et aucune requête ne part. Gateway absente, 503 (aucun modèle joignable) ou délai dépassé : un message clair à la place de la réponse, le reste de la page est intact (testé avec `AppTest` pour chacun de ces cas).
+
+**Limites.**
+- **Hallucinations** : le modèle peut mal recopier un chiffre ou tirer une conclusion que les données ne permettent pas, surtout le petit modèle local (`qwen2.5:0.5b`, choisi pour tourner sur le processeur de n'importe quel poste). D'où la mention et le renvoi aux tableaux de la page.
+- **Latence**, mesurée le 8 décembre 2026 sur la stack locale (`qwen2.5:0.5b`, conteneur Ollama limité à 2 cœurs, sans carte graphique, données sans filtre) : premier résumé 73 s (chargement du modèle compris), résumés suivants 17 à 41 s, question courte 4 à 7 s. Quand le contexte n'a pas encore été lu par le modèle, le premier mot met jusqu'à ~30 s à apparaître (lecture des ~1 200 jetons du contexte sur processeur), puis le texte s'écrit au fil de l'eau. Sur le VPS, `qwen2.5:7b` tourne sur une carte graphique (partie devops, E2.3).
+- **Qualité du petit modèle local** : sur les mêmes données, `qwen2.5:0.5b` a d'abord répété la même phrase en boucle dans ses résumés ; la température est passée de 0,2 à 0,5 et la réponse limitée à 350 jetons, ce qui coupe court à une boucle. Il reste peu fiable : à la question « quel métier paie le mieux ? », il a répondu juste une fois (AI Solutions Architect, 251 577 $) et faux une autre (LLM Engineer). Ce modèle sert à rendre la stack autonome chez le correcteur, pas à produire des analyses ; la mention d'erreur possible n'est pas décorative.
+- **Contexte partiel** : le modèle ne voit qu'un extrait ; une question sur un métier absent des six premiers reçoit « les données ne permettent pas de répondre ».
+- **Pas de mémoire** : chaque question repart du contexte de la page, sans les échanges précédents.
+
 ---
 
 ## 10. Tests (partie app)
@@ -223,6 +265,7 @@ Les commandes et la CI sont décrites dans la partie devops ; cette section pré
 |---|---|---|---|
 | Unitaire | pytest ; SQLite en mémoire pour les requêtes | 126 | Construction de la clause `WHERE`, paramètres liés, formes des résultats, figures Plotly (ordre, couleurs, valeurs), phrases d'interprétation, formats de nombres, configuration et attente de la base |
 | Interface | `streamlit.testing.v1.AppTest` | 36 | La page s'exécute sans navigateur : filtres → indicateurs, graphiques et analyses recalculés ; messages d'erreur et bouton « Réessayer » ; cache (aucune requête au second affichage) ; montants en dollars affichés tels quels |
+| Assistant IA | pytest, gateway remplacée par un faux transport HTTP (`httpx.MockTransport`) ; `AppTest` | 40 + 16 | Configuration, streaming, 503, délai dépassé, gateway absente (y compris une vraie connexion refusée), flux illisible ; contexte construit depuis les résultats et borné, libellés et question nettoyés ; dans la page : aucune génération sans clic, IA désactivée sans requête, erreurs affichées sans casser le reste, réponse affichée sans interprétation Markdown, aucune requête SQL envoyée par la génération |
 | Intégration | pytest contre un vrai MySQL en conteneur | 98 | Chaque requête est comparée au même calcul refait en pandas sur les données nettoyées, sans filtre et avec des filtres combinés : deux calculs indépendants doivent donner le même nombre |
 
 Correspondance avec les tests du sujet :
@@ -247,7 +290,7 @@ Correspondance avec les tests du sujet :
 
 ## 12. Conclusion (partie app) — pistes d'amélioration
 
-- **Assistant IA dans l'interface** (issues #76 et #77) : la gateway est prête, l'écran ne l'utilise pas encore.
+- **Assistant IA** : garder l'historique d'une conversation (aujourd'hui, chaque question repart du seul contexte de la page), et mesurer la qualité des réponses sur un jeu de questions de référence.
 - **Utilisateur MySQL en lecture seule** pour l'application : elle n'envoie que des `SELECT`, mais son compte a aujourd'hui tous les droits sur la base.
 - **Analyse dans le temps** à partir de `posting_period`, en proportions et non en nombre d'offres, à cause du déséquilibre entre 2025 et 2026 (§9.6).
 - **Tests dans un vrai navigateur** (thème sombre, écran étroit), aujourd'hui vérifiés à la main.

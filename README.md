@@ -75,7 +75,8 @@ Raccourcis équivalents (si `make` est installé) : `make up` (démarre en arri�
 - **5 graphiques** : salaire par métier, salaire par pays, compétences les plus demandées, répartition du télétravail,
   salaire par niveau d'expérience ; chacun avec son tableau de données ;
 - **2 analyses originales** avec leur interprétation et leurs limites : les rôles LLM sont-ils mieux payés,
-  et quelles compétences vont avec les salaires les plus hauts.
+  et quelles compétences vont avec les salaires les plus hauts ;
+- **un assistant IA** (facultatif) qui résume la sélection ou répond à une question sur ces résultats ([§5](#5-assistant-ia-gateway-llm)).
 
 Tout suit les filtres. Si la base ne répond plus, la page affiche un message clair et un bouton « Réessayer ».
 
@@ -147,6 +148,8 @@ suffisantes en local). Le fichier `.env` n'est jamais commité.
 | `DB_HOST` / `DB_PORT` | `db` / `3306` | Adresse de la base vue par l'application (nom du service Compose) |
 | `APP_PORT` | `8501` | Port de la machine hôte vers Streamlit |
 | `COMPOSE_PROFILES` | `ia` | `ia` démarre Ollama ; vide = pas d'IA locale |
+| `AI_ENABLED` | `true` | `false` désactive l'assistant du dashboard : aucune requête à la gateway |
+| `LLM_MODE` | `auto` | Mode demandé à la gateway par l'assistant : `auto`, `ollama` ou `openrouter` |
 | `OLLAMA_URL` / `OLLAMA_MODEL` | `http://ollama:11434` / `qwen2.5:0.5b` | Modèle local utilisé par la gateway |
 | `OPENROUTER_API_KEY` | vide | Facultatif : active le secours OpenRouter |
 | `OPENROUTER_MODEL` | `qwen/qwen-2.5-7b-instruct` | Modèle utilisé sur OpenRouter |
@@ -171,8 +174,24 @@ L'application n'appelle jamais un modèle directement : elle passe par le servic
   est plafonné (`LLM_MAX_TOKENS`, 1024 par défaut) : une clé OpenRouter ne peut pas servir à autre chose.
 - Sans IA, la gateway reste saine et répond 503 : le dashboard n'en dépend pas pour démarrer.
 
-> L'assistant dans l'écran du dashboard est en cours ([#76](https://github.com/Calixteair/ai-jobs-docker/issues/76),
-> [#77](https://github.com/Calixteair/ai-jobs-docker/issues/77)) : la gateway est déployée et testée, l'interface ne l'appelle pas encore.
+**Dans le dashboard**, la zone « Assistant IA », en bas de page, propose deux actions :
+
+- **Résumer la sélection** : un résumé en français des indicateurs, graphiques et analyses pour les filtres actifs ;
+- **Poser une question** libre sur ces mêmes résultats (500 caractères au plus).
+
+- Le modèle ne reçoit que les **résultats déjà calculés par MySQL** pour les filtres actifs (extrait borné à
+  3 500 caractères), jamais la base ni le CSV. Sa réponse est seulement affichée : aucun SQL n'est généré ni exécuté.
+- Le prompt système est versionné dans [`app/prompts/assistant_systeme.txt`](app/prompts/assistant_systeme.txt).
+- Rien n'est généré à l'affichage de la page : seulement sur un clic. La réponse s'écrit au fil de l'eau et
+  reste affichée tant que les filtres ne changent pas. En local, sur CPU avec `qwen2.5:0.5b` : 4 à 7 s pour une
+  question, 17 à 41 s pour un résumé, plus d'une minute pour le tout premier (chargement du modèle).
+  Ce petit modèle se trompe souvent : il rend la stack autonome, les réponses fiables viennent du `qwen2.5:7b` du VPS.
+- Chaque réponse porte la mention « réponse générée par un modèle de langage, peut contenir des erreurs ».
+- **Désactivation** : `AI_ENABLED=false` dans `.env` (puis `docker compose up -d`) : la zone affiche
+  « Assistant IA désactivé » et aucune requête ne part. Si la gateway est absente, renvoie 503 ou ne répond pas
+  à temps (`LLM_TIMEOUT`, 60 s par défaut), la zone affiche un message clair ; le reste du dashboard n'est pas touché.
+- Côté application, le client est [`app/llm.py`](app/llm.py) (comme `db.py` pour MySQL) et le contexte
+  [`app/assistant.py`](app/assistant.py). Variables lues par l'app : `LLM_GATEWAY_URL`, `AI_ENABLED`, `LLM_MODE`, `LLM_TIMEOUT`.
 
 ## 6. Tests
 
@@ -261,7 +280,8 @@ make k8s-down     # supprime le cluster et ses données
 ```
 .
 ├── app/                      # dashboard Streamlit : app.py (page), db.py (connexion), queries.py (SQL),
-│                             #   charts.py (graphiques), analyses.py (interprétations), formatting.py
+│                             #   charts.py (graphiques), analyses.py (interprétations), formatting.py,
+│                             #   llm.py (appel à la gateway), assistant.py + prompts/ (assistant IA)
 ├── data/                     # dataset brut ai_jobs_market_2025_2026.csv
 ├── pipeline/                 # nettoyage du dataset (cleaning.py), exécuté au build de l'image db
 ├── database/
