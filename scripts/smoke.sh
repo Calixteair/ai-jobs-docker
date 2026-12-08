@@ -6,13 +6,15 @@
 # Variables : SMOKE_HOST (défaut localhost ; « docker » en CI Jenkins, où les
 # conteneurs tournent dans dind), APP_PORT (défaut 8501), KEEP_STACK=1 pour ne
 # pas supprimer la stack à la fin, SMOKE_PROFILES=ia pour inclure Ollama.
-# COMPOSE_PROJECT_NAME isole deux exécutions.
+# COMPOSE_PROJECT_NAME isole deux exécutions (défaut : ai-jobs-smoke).
 set -euo pipefail
 
 HOST=${SMOKE_HOST:-localhost}
 PORT=${APP_PORT:-8501}
 EXPECTED_JOBS=1500
 COMPOSE=(docker compose)
+# Projet à part par défaut : le down -v final ne doit jamais supprimer la base de la stack « ai-jobs »
+export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-ai-jobs-smoke}"
 # Profil « ia » exclu par défaut, même si .env l'active : pas de téléchargement de 5 Go
 export COMPOSE_PROFILES="${SMOKE_PROFILES:-}"
 # Aucune clé OpenRouter, même si .env en contient une : le smoke ne fait aucun appel externe
