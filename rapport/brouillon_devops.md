@@ -135,7 +135,8 @@ Chaque pull request est testée automatiquement par Jenkins (serveur de l'équip
 |---|---|
 | Lint, tests unitaires | Qualité et logique du code |
 | Tests d'intégration MySQL + T7 | Schéma, import et requêtes sur une vraie base ; persistance |
-| Smoke tests T1 à T5 | La stack complète se construit et fonctionne |
+| Smoke tests T1 à T5 | La stack complète se construit et fonctionne ; sans IA, la gateway répond 503 et le dashboard reste en ligne |
+| Test IA (Ollama) | (`dev`, `main` et PR qui touchent l'IA) Une vraie génération par la gateway, voir l'extension 2 |
 | Scan de secrets (gitleaks) | Aucun mot de passe ou clé commité par erreur |
 | Images + scan Trivy | (branches `dev` et `main`) Vulnérabilités connues dans les images |
 | Publication + déploiement | (`dev` et tags) Voir l'extension 1 |
@@ -214,6 +215,29 @@ Le premier modèle déployé était `qwen2.5-coder:7b`, une variante entraînée
 | `qwen2.5:7b` (instruct) | **16,6 s** | comparaison juste et lisible |
 
 `qwen2.5:7b` a été retenu : plus rapide, plus juste sur du texte, et de la même famille que le modèle de secours sur OpenRouter (`qwen/qwen-2.5-7b-instruct`), donc des réponses homogènes quel que soit le chemin.
+
+### E2.4 Tests de l'intégration IA
+
+Trois niveaux, du plus rapide au plus réaliste :
+
+| Test | Commande | Ce qui est vérifié | Quand en CI |
+|---|---|---|---|
+| Unitaires (backends simulés) | `make test` | Les trois modes, la bascule `auto` d'Ollama vers OpenRouter (Ollama éteint, modèle absent, erreur ou coupure pendant la requête), les 503 sans backend, la liste blanche des champs, le plafond `max_tokens`, le cache de la sonde | chaque build |
+| IA indisponible | `make smoke` | Stack sans Ollama ni clé : la gateway reste `healthy`, répond 503 en modes `ollama` et `auto`, le dashboard répond toujours 200 | chaque build |
+| IA de bout en bout | `make test-ia` | Gateway + conteneur Ollama (`qwen2.5:0.5b`), sans clé : Ollama vu disponible, puis une génération en mode `ollama` qui répond 200 avec l'en-tête `X-LLM-Backend: ollama` | `dev`, `main`, PR qui touchent l'IA |
+
+Durées mesurées de `make test-ia` (poste local, processeur seul) :
+
+| Situation | Durée |
+|---|---|
+| Tout premier lancement (image `ollama/ollama` de 5 Go + modèle) | ~16 min |
+| Image présente, modèle à télécharger (~400 Mo) | 35 s |
+| Modèle en cache | 22 s (dont 2 à 3 s de génération) |
+
+Choix :
+- **Cache du modèle** : le modèle est gardé dans le volume Docker du test (`ai-jobs-ia-<exécuteur>_ollama_models`), que le test ne supprime pas. Dans Jenkins, ce volume reste dans le démon Docker isolé d'un build à l'autre : seul le premier build de chaque exécuteur télécharge l'image et le modèle. Un volume par exécuteur évite que deux builds simultanés écrivent le même modèle.
+- **Pas à chaque PR** : le premier lancement peut durer plusieurs minutes, et il dépend de deux téléchargements externes (Docker Hub, registre d'Ollama). Le test réel tourne sur `dev` et `main` (avant le staging), et sur les PR qui modifient ce dont il dépend ; les autres PR gardent les tests unitaires et le test « IA indisponible », qui ne coûte qu'une seconde dans le smoke.
+- **Aucun port publié, aucune clé** : le test ne lance que la gateway et Ollama, et interroge la gateway depuis son propre conteneur. Deux builds ne se disputent aucun port, et aucune requête ne part vers OpenRouter.
 
 ---
 

@@ -183,7 +183,8 @@ L'application n'appelle jamais un modèle directement : elle passe par le servic
 | `make test` | Tests unitaires (nettoyage, requêtes, graphiques, analyses, gateway) et tests d'interface du dashboard (`streamlit.testing.AppTest`) |
 | `make test-int` | Tests d'intégration contre un vrai MySQL : schéma, import, et chaque requête du dashboard comparée au même calcul fait en pandas |
 | `make test-persistence` | **T7** : écrit une donnée, `down` / `up`, vérifie qu'elle est toujours là |
-| `make smoke` | **T1 à T5** sur la stack complète construite depuis zéro, puis suppression |
+| `make smoke` | **T1 à T5** sur la stack complète construite depuis zéro, puis suppression ; vérifie aussi l'**IA indisponible** : sans Ollama ni clé OpenRouter, la gateway reste saine et répond 503 (modes `ollama` et `auto`), le dashboard répond toujours 200 |
+| `make test-ia` | **IA de bout en bout** : gateway + Ollama (profil `ia`, `qwen2.5:0.5b`), une vraie génération en mode `ollama` (réponse 200, en-tête `X-LLM-Backend: ollama`), sans aucune clé. Aucun port publié ; le modèle reste dans le volume `<projet>_ollama_models` (cache), `IA_RESET=1` le supprime |
 
 Correspondance avec les tests du sujet :
 
@@ -199,6 +200,10 @@ Correspondance avec les tests du sujet :
 | T8 Reconstruction | Tout se reconstruit depuis zéro | procédure du [§2](#2-arrêter-réinitialiser-reconstruire) ; `make smoke` reconstruit déjà toute la stack à chaque build de CI |
 
 Les mêmes commandes tournent dans la CI Jenkins à chaque PR ; les preuves sont dans [`rapport/preuves/`](rapport/preuves/).
+Exception : `make test-ia` ne tourne que sur `dev`, `main`, les PR qui modifient la gateway, `compose.yaml`,
+le `Makefile`, le `Jenkinsfile` ou `scripts/test_ia.sh`, et les builds lancés avec le paramètre `TEST_IA`.
+Mesuré en local : 22 s avec le modèle en cache, 35 s sans le modèle (~400 Mo), ~16 min au tout premier
+lancement (image `ollama/ollama` de 5 Go à télécharger).
 
 ## 7. Environnements en ligne
 
@@ -276,7 +281,7 @@ make k8s-down     # supprime le cluster et ses données
 ├── k8s/                      # bonus Kubernetes (Kind)
 ├── deploy/                   # déploiement sur le VPS (staging, prod, prod Kubernetes)
 ├── tests/                    # tests unitaires et d'intégration (pytest)
-├── scripts/                  # smoke tests T1–T5 et test de persistance T7
+├── scripts/                  # smoke tests T1–T5, test de persistance T7, test IA de bout en bout
 ├── docs/                     # cadrage, roadmap, documentation data, mise en place du VPS
 ├── rapport/                  # rapport et preuves des tests
 ├── Makefile                  # commandes communes (local et CI)
