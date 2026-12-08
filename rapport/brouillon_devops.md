@@ -234,14 +234,17 @@ Le sujet propose Minikube ou Kind. **Kind** a été retenu : un nœud Kubernetes
 | 5. Base | Deployment `mysql` (stratégie `Recreate`), PVC `mysql-data` (2 Gi), Service interne `mysql`, ConfigMap et Secret |
 | 6. Streamlit | Deployment `app` (2 répliques), paramètres de connexion depuis le ConfigMap et le Secret |
 | 7. Service Web | Service `NodePort` 30851, adapté à un cluster local sans load balancer |
-| 8. Import | Méthode réutilisée telle quelle : l'image `db` contient le CSV nettoyé et les scripts, une base vide se remplit à son premier démarrage (même logique que Compose) |
-| 9. Tests | Pods `Running`, connexion app → base par le nom DNS `mysql`, dashboard accessible |
-| 10. Résilience | Pod applicatif supprimé → recréé automatiquement par le Deployment |
-| 11. Persistance | Pod de base supprimé → nouveau pod, données intactes (elles sont sur le PVC) |
+| 8. Import | Job `mysql-import` (`import-job.yaml`) : il tourne dans l'image `db` et rejoue **la même logique d'import** que la base (mêmes scripts, mêmes CSV), contre le Service `mysql`. Idempotent : il ne fait rien sur une base complète et réimporte une base vidée. Terminé en `Completed` |
+| 9. Tests | 4 pods `Running` + le Job `Completed`, connexion app → base par le nom DNS `mysql`, dashboard accessible avec ses 1 500 offres |
+| 10. Résilience | Les deux pods applicatifs supprimés tour à tour → recréés par le Deployment en 11-12 s, dashboard sans aucune coupure |
+| 11. Persistance | Pod de base supprimé → nouveau pod en 6 s sur le même PVC, données intactes (marqueur retrouvé) |
 
-[Figure 6 : `kubectl get pods,svc,pvc -n ai-jobs`]
-[Figure 7 : suppression d'un pod `app` et sa recréation]
-[Figure 8 : données présentes après recréation du pod `mysql`]
+Les étapes 8 à 11 sont rejouables d'une commande : `make k8s-test` (`scripts/k8s-resilience.sh`). Sorties réelles : `rapport/preuves/K8s_deploiement.txt`, `K8s_import_job.txt`, `K8s_resilience_app.txt`, `K8s_persistance_mysql.txt`.
+
+[Figure 6 : `kubectl get pods,svc,pvc -n ai-jobs` (K8s_deploiement.txt)]
+[Figure 7 : suppression d'un pod `app` et sa recréation (K8s_resilience_app.txt)]
+[Figure 8 : données présentes après recréation du pod `mysql` (K8s_persistance_mysql.txt)]
+[Figure 9 bis : dashboard servi par le cluster, http://localhost:30851 (K8s_dashboard.png)]
 
 ### B.3 Correspondance Compose → Kubernetes
 
@@ -252,7 +255,8 @@ Le sujet propose Minikube ou Kind. **Kind** a été retenu : un nœud Kubernetes
 | service `app` + port 8501 | Deployment `app` (2 répliques) + Service NodePort |
 | service `gateway` | Deployment `gateway` + Service `gateway` |
 | healthcheck | `startupProbe` (laisse le temps à l'import), `readinessProbe`, `livenessProbe` |
-| réseau interne | NetworkPolicy : seuls les pods `app` peuvent joindre la base et la gateway |
+| réseau interne | NetworkPolicy : seuls les pods `app` joignent la gateway ; la base n'accepte que `app` et le Job d'import |
+| import au premier démarrage | Job `mysql-import` (même image que la base), rejoué à chaque déploiement |
 
 ### B.4 Choix expliqués
 
@@ -260,24 +264,31 @@ Le sujet propose Minikube ou Kind. **Kind** a été retenu : un nœud Kubernetes
 - **`startupProbe`** : l'import initial prend du temps. Sans elle, la sonde de vie tuerait MySQL en plein import, en boucle.
 - **Deux répliques de l'application** : la suppression d'un pod (test de résilience) ne coupe pas le service.
 - **Sécurité des pods** : utilisateur non root, système de fichiers en lecture seule (avec de petits dossiers temporaires en mémoire), aucune capacité Linux, aucun jeton d'API Kubernetes monté. Un pod compromis ne peut ni modifier son image ni piloter le cluster.
+- **Job d'import sans copie de la logique** : le Job utilise l'image de la base et appelle le même script de synchronisation que celle-ci (`schema-sync.sh`), simplement dirigé vers le Service `mysql` au lieu du serveur local. Il ne peut donc pas diverger de l'import de Compose. Il passe par le Service, qui n'envoie le trafic qu'à un pod MySQL prêt, c'est-à-dire après l'import que la base fait elle-même au premier démarrage : jamais deux imports en même temps. Il compare ensuite le nombre de lignes de chaque table à celui des CSV : base complète, il ne fait rien (aucun doublon) ; base vidée ou abîmée, il réimporte.
+- **Cycle de vie du Job** : un Job terminé ne se relance pas et son modèle est figé (une nouvelle image ferait échouer l'apply). `make k8s-up` et le script de déploiement du serveur le suppriment donc avant d'appliquer les manifests : chaque déploiement le rejoue, puis attend qu'il soit `Completed` (un import en échec fait échouer le déploiement). `make k8s-import` le relance seul.
+- **Job durci comme les autres pods** : utilisateur sans droit (uid 10001, seulement dans le groupe `mysql` pour lire les CSV), racine en lecture seule, aucune capacité, pas de jeton d'API, ressources bornées, 3 tentatives et 15 min au plus.
+- **Arrêt propre des pods applicatifs** : à la suppression d'un pod, Kubernetes envoie l'arrêt en même temps qu'il retire le pod du Service ; pendant une à deux secondes, des requêtes y arrivaient encore et échouaient (8 sur 122 lors du premier test). Un délai de 5 s avant l'arrêt (`preStop`) supprime cette coupure.
 - **`enableServiceLinks: false`** : Kubernetes injecte par défaut des variables pour chaque Service ; avec un Service nommé `mysql`, il créait `MYSQL_PORT=tcp://…`, que l'image MySQL interprète à tort.
 
 ### B.5 Résultats des tests
 
 | Test | Résultat |
 |---|---|
-| 4 pods `Running` (2 `app`, `gateway`, `mysql`) | OK |
-| L'app joint `mysql` par son nom DNS et lit les données | OK |
+| 4 pods `Running` (2 `app`, `gateway`, `mysql`) et Job `mysql-import` `Completed` | OK (25 s depuis un cluster vide) |
+| L'app joint `mysql` par son nom DNS et lit les données | OK : 1 500 offres, dashboard affiché |
+| Job relancé sur une base complète | rien réimporté, toujours 1 500 / 93 / 9 428 lignes (aucun doublon) |
+| Job relancé après suppression des liaisons et de 500 offres | base réimportée : 1 500 / 93 / 9 428 |
+| Pod de test avec le label du Job / sans label autorisé vers MySQL | joignable / **bloqué** par la NetworkPolicy |
 | La base essaie de joindre la gateway | **bloqué** par la NetworkPolicy, comme prévu |
-| Suppression d'un pod `app` | recréé automatiquement, service continu grâce à la seconde réplique |
-| Suppression du pod `mysql` | nouveau pod, données intactes |
+| Suppression des deux pods `app` tour à tour | recréés en 11-12 s ; 123 requêtes sur 123 réussies pendant l'opération |
+| Suppression du pod `mysql` | nouveau pod en 6 s, même PVC, marqueur retrouvé, rien réimporté |
 | Suppression du cluster entier puis redéploiement (prod du serveur) | données intactes : le volume est un dossier du serveur, hors du cluster |
 
 ### B.6 Une seconde production sur Kubernetes
 
 Les mêmes manifests tournent aussi sur le serveur (`ai-jobs-k8s.calixteair.fr`), à côté de la prod Compose. Kind y a été préféré à une installation Kubernetes classique (k3s) : celle-ci aurait modifié le pare-feu du serveur et pris les ports 80/443 déjà utilisés. Avec Kind, tout Kubernetes reste dans un conteneur ; le reverse proxy existant envoie simplement le trafic vers le port 30851 de ce conteneur.
 
-Un dossier `deploy/k8s/` adapte les manifests au serveur sans les dupliquer (kustomize) : vrais secrets lus dans le gestionnaire de secrets au lieu des valeurs pédagogiques, volume à chemin fixe inclus dans les sauvegardes du serveur, modèle Ollama du réseau privé. Le script `deploy.sh` crée le cluster s'il n'existe pas, charge les images, applique les manifests et relance les pods dont la configuration a changé.
+Un dossier `deploy/k8s/` adapte les manifests au serveur sans les dupliquer (kustomize) : vrais secrets lus dans le gestionnaire de secrets au lieu des valeurs pédagogiques, volume à chemin fixe inclus dans les sauvegardes du serveur, modèle Ollama du réseau privé. Le script `deploy.sh` crée le cluster s'il n'existe pas, charge les images, applique les manifests, relance les pods dont la configuration a changé et attend la fin du Job d'import.
 
 [Figure 9 : `ai-jobs-k8s.calixteair.fr` ouvert dans le navigateur]
 
@@ -293,6 +304,7 @@ Un dossier `deploy/k8s/` adapte les manifests au serveur sans les dupliquer (kus
 | Deux builds de CI simultanés se marchaient dessus | Même nom de projet Compose et mêmes ports | Nom de projet et ports dérivés du numéro d'exécuteur Jenkins |
 | Dashboard bloqué sur « Please wait… » en ligne | Streamlit utilise des WebSockets, non relayés par défaut par le reverse proxy | Activation du support WebSocket sur le proxy |
 | MySQL mal démarré sous Kubernetes | Variable `MYSQL_PORT=tcp://…` injectée par Kubernetes pour le Service `mysql` | `enableServiceLinks: false` |
+| Requêtes en échec à la suppression d'un pod `app` | Le pod s'arrêtait avant que Kubernetes ait fini de le retirer du Service | Délai de 5 s avant l'arrêt (`preStop`) |
 | Base incomplète après le premier `make k8s-up` | Les pods étaient relancés pendant l'import initial | Relance seulement si le déploiement existait déjà |
 | Kind ne pouvait pas créer son réseau sur le serveur | Toutes les plages d'adresses automatiques de Docker étaient déjà prises | Réseau créé par le script avec une plage fixe libre |
 | MySQL tué à l'arrêt du serveur (code 137) | `docker stop` n'attend que 10 secondes, le nœud en demande environ 90 | Délai d'arrêt porté à 120 secondes |
@@ -304,7 +316,6 @@ Un dossier `deploy/k8s/` adapte les manifests au serveur sans les dupliquer (kus
 ## 12. Conclusion (partie devops) — pistes d'amélioration
 
 - Automatiser le test T6 (filtres) et la reconstruction T8 dans la CI (issue #45).
-- Job Kubernetes dédié à l'import (`import-job.yaml`, issue #51), pour séparer l'import du démarrage de la base.
 - Déployer la prod Kubernetes automatiquement au même moment que la prod Compose, au lieu du `deploy.sh` manuel.
 - Alléger l'image de l'application (674 Mo, surtout pandas et plotly).
 
@@ -325,6 +336,8 @@ make test-persistence        # T7
 
 # Kubernetes
 make k8s-up
+make k8s-test                # étapes 8 à 11 (Job d'import, résilience, persistance)
+make k8s-import              # relance le Job d'import
 kubectl get nodes
 kubectl get pods,services,pvc -n ai-jobs
 kubectl describe pod <pod> -n ai-jobs
