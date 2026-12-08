@@ -1,0 +1,90 @@
+# Bonus Kubernetes — étapes 2 à 9 : déploiement et Job d'import (2026-12-08)
+# Cluster Kind local « ai-jobs » recréé à vide (kind v0.33.0, Kubernetes v1.37.0, kubectl v1.37.3),
+# images de la branche feature/51 chargées par kind load, puis les commandes de « make k8s-up »
+# pour un premier lancement : kubectl apply -k k8s/, rollout status, attente du Job mysql-import.
+
+[K8s] Nœud
+$ kubectl get nodes
+NAME                    STATUS   ROLES           AGE   VERSION
+ai-jobs-control-plane   Ready    control-plane   95s   v1.37.0
+
+[K8s] Application des manifests (PVC vide : MySQL s'initialise et importe le CSV à son premier démarrage)
+$ kubectl apply -k k8s/ && kubectl -n ai-jobs rollout status deployment && kubectl -n ai-jobs wait --for=condition=complete job/mysql-import
+2026-12-08 12:28:05
+namespace/ai-jobs created
+configmap/ai-jobs-config created
+secret/ai-jobs-db created
+secret/ai-jobs-llm created
+service/app created
+service/gateway created
+service/mysql created
+persistentvolumeclaim/mysql-data created
+deployment.apps/app created
+deployment.apps/gateway created
+deployment.apps/mysql created
+job.batch/mysql-import created
+networkpolicy.networking.k8s.io/gateway-depuis-app-seulement created
+networkpolicy.networking.k8s.io/mysql-depuis-app-seulement created
+Waiting for deployment "app" rollout to finish: 0 of 2 updated replicas are available...
+Waiting for deployment "app" rollout to finish: 1 of 2 updated replicas are available...
+deployment "app" successfully rolled out
+deployment "gateway" successfully rolled out
+Waiting for deployment "mysql" rollout to finish: 0 of 1 updated replicas are available...
+deployment "mysql" successfully rolled out
+job.batch/mysql-import condition met
+2026-12-08 12:28:30
+# → 25 s du namespace vide au Job « Complete ».
+
+[K8s] État du namespace (make k8s-status)
+NAME                      READY   UP-TO-DATE   AVAILABLE   AGE   CONTAINERS   IMAGES                  SELECTOR
+deployment.apps/app       2/2     2            2           53s   app          ai-jobs-app:local       app.kubernetes.io/name=app
+deployment.apps/gateway   1/1     1            1           53s   gateway      ai-jobs-gateway:local   app.kubernetes.io/name=gateway
+deployment.apps/mysql     1/1     1            1           53s   mysql        ai-jobs-db:local        app.kubernetes.io/name=mysql
+
+NAME                     STATUS     COMPLETIONS   DURATION   AGE   CONTAINERS   IMAGES             SELECTOR
+job.batch/mysql-import   Complete   1/1           25s        53s   import       ai-jobs-db:local   batch.kubernetes.io/controller-uid=1822be78-ba18-428a-9545-7c0d8b9a4250
+
+NAME                          READY   STATUS      RESTARTS   AGE   IP            NODE                    NOMINATED NODE   READINESS GATES
+pod/app-5d85b69b4-dfrm2       1/1     Running     0          53s   10.244.0.7    ai-jobs-control-plane   <none>           <none>
+pod/app-5d85b69b4-tgcks       1/1     Running     0          53s   10.244.0.6    ai-jobs-control-plane   <none>           <none>
+pod/gateway-59f957b88-2cmpm   1/1     Running     0          53s   10.244.0.5    ai-jobs-control-plane   <none>           <none>
+pod/mysql-5bc469b55d-9lrxv    1/1     Running     0          53s   10.244.0.10   ai-jobs-control-plane   <none>           <none>
+pod/mysql-import-b8dnf        0/1     Completed   0          53s   10.244.0.8    ai-jobs-control-plane   <none>           <none>
+
+NAME              TYPE        CLUSTER-IP      EXTERNAL-IP   PORT(S)          AGE   SELECTOR
+service/app       NodePort    10.96.22.193    <none>        8501:30851/TCP   53s   app.kubernetes.io/name=app
+service/gateway   ClusterIP   10.96.107.144   <none>        8000/TCP         53s   app.kubernetes.io/name=gateway
+service/mysql     ClusterIP   10.96.169.203   <none>        3306/TCP         53s   app.kubernetes.io/name=mysql
+
+NAME                               STATUS   VOLUME                                     CAPACITY   ACCESS MODES   STORAGECLASS   VOLUMEATTRIBUTESCLASS   AGE   VOLUMEMODE
+persistentvolumeclaim/mysql-data   Bound    pvc-96f2ffbf-1910-4f3d-95ec-d76f2774548e   2Gi        RWO            standard       <unset>                 53s   Filesystem
+
+NAME                                                           POD-SELECTOR                     AGE
+networkpolicy.networking.k8s.io/gateway-depuis-app-seulement   app.kubernetes.io/name=gateway   53s
+networkpolicy.networking.k8s.io/mysql-depuis-app-seulement     app.kubernetes.io/name=mysql     53s
+# → 4 pods Running (2 app, gateway, mysql), le pod du Job en Completed ; PVC Bound ; dashboard en NodePort 30851.
+
+[K8s] Logs de la base au premier démarrage : la base importe elle-même le CSV (scripts d'init)
+$ kubectl -n ai-jobs logs deploy/mysql | grep schema-sync
+[schema-sync] empreinte  → 3962b8bee248 : 3 script(s) rejoué(s)
+[schema-sync]   01_schema.sql
+[schema-sync]   02_import.sql
+[schema-sync]   03_empreinte_donnees.sql
+
+[K8s] Logs du Job : il n'atteint MySQL qu'une fois le pod prêt (le Service ne route que vers un pod
+[K8s] prêt, donc après la synchro ci-dessus), constate une base complète et ne réimporte rien
+$ kubectl -n ai-jobs logs job/mysql-import
+[import] serveur mysql, base ai_jobs
+mysqld is alive
+[schema-sync] schéma à jour (3962b8bee248), rien à rejouer
+[import] contrôle des volumes
+[import]   jobs : 1500 ligne(s) en base, 1500 dans le CSV
+[import]   skills : 93 ligne(s) en base, 93 dans le CSV
+[import]   job_skills : 9428 ligne(s) en base, 9428 dans le CSV
+[import] base complète, rien à importer
+
+[K8s] Connexion APP ↔ DB par le nom DNS « mysql », depuis un pod app, avec le code de l'app (app/db.py)
+$ kubectl -n ai-jobs exec deploy/app -- python -c 'import db, sqlalchemy as sa; … SELECT COUNT(*) FROM jobs'
+base ai_jobs_app@mysql:3306/ai_jobs : 1500 offres
+
+[K8s] OK : tous les pods Running, Job d'import Completed, 1 500 offres lues par l'application

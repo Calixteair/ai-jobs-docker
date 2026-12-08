@@ -1,0 +1,74 @@
+# Job d'import des données (étape 8 du bonus) : même image que la base, donc mêmes CSV et mêmes
+# scripts d'import, joués par database/bin/import.sh contre le Service « mysql ». Idempotent : sur une
+# base déjà complète il ne fait rien (1 500 offres, jamais de doublon), sur une base vidée il réimporte.
+#
+# Un Job terminé ne se relance pas et son modèle de pod est immuable (nouvelle image = erreur à
+# l'apply) : make k8s-up, make k8s-import et deploy/k8s/deploy.sh le suppriment avant de l'appliquer.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: mysql-import
+  namespace: ai-jobs
+  labels:
+    app.kubernetes.io/name: mysql-import
+    app.kubernetes.io/part-of: ai-jobs
+spec:
+  # Une tentative + 2 relances (MySQL redémarré pendant l'import, par exemple)
+  backoffLimit: 2
+  # Attente du premier démarrage de la base comprise (jusqu'à 10 min, comme schema-sync.sh)
+  activeDeadlineSeconds: 900
+  template:
+    metadata:
+      labels:
+        # Seul label autorisé, avec l'app, à joindre la base (networkpolicy.yaml)
+        app.kubernetes.io/name: mysql-import
+        app.kubernetes.io/part-of: ai-jobs
+    spec:
+      # Échec = pod conservé avec ses logs, le Job en crée un nouveau
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      # Pas de MYSQL_PORT=tcp://… injecté pour le Service « mysql » (lu à tort par les outils MySQL)
+      enableServiceLinks: false
+      securityContext:
+        # Ni root ni l'utilisateur mysql de l'image : un uid sans droit, dans le groupe mysql (999)
+        # seulement pour lire les CSV (/var/lib/mysql-files est en 750 mysql:mysql)
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 999
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: import
+          # Même image que le Deployment mysql (l'overlay du VPS remplace les deux par le même tag)
+          image: ai-jobs-db:local
+          imagePullPolicy: IfNotPresent
+          # Remplace l'entrypoint de l'image : pas de serveur ici, seulement le client
+          command: [ai-jobs-import]
+          env:
+            - name: SCHEMA_SYNC_HOST
+              valueFrom:
+                configMapKeyRef: {name: ai-jobs-config, key: DB_HOST}
+            # Port lu par les clients mysql et mysqladmin
+            - name: MYSQL_TCP_PORT
+              valueFrom:
+                configMapKeyRef: {name: ai-jobs-config, key: DB_PORT}
+            - name: MYSQL_DATABASE
+              valueFrom:
+                configMapKeyRef: {name: ai-jobs-config, key: MYSQL_DATABASE}
+            # root : LOAD DATA INFILE demande le privilège FILE, que l'utilisateur applicatif n'a pas
+            - name: MYSQL_ROOT_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: ai-jobs-db, key: MYSQL_ROOT_PASSWORD}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          # schema-sync.sh pose son marqueur dans /tmp (sans effet ici)
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {cpu: 500m, memory: 128Mi}
+      volumes:
+        - {name: tmp, emptyDir: {sizeLimit: 1Mi}}

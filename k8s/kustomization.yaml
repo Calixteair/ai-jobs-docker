@@ -12,4 +12,5 @@ resources:
   - gateway-service.yaml
   - app-deployment.yaml
   - app-service.yaml
+  - import-job.yaml
   - networkpolicy.yaml

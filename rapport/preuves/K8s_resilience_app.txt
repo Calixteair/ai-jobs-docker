@@ -1,0 +1,28 @@
+# Bonus Kubernetes — étape 10 : résilience du pod applicatif (2026-12-08)
+# Cluster Kind local « ai-jobs » (make k8s-up), script rejouable scripts/k8s-resilience.sh (make k8s-test).
+# Les deux pods app sont supprimés tour à tour (avec sessionAffinity ClientIP, la sonde ne parle qu'à un
+# pod, qui fait donc forcément partie des supprimés) ; une sonde interroge le dashboard sur son NodePort
+# (http://127.0.0.1:30851/_stcore/health) toutes les 0,2 s pendant toute l'opération.
+# Sans le preStop « sleep 5 » d'app-deployment.yaml, un premier passage avait donné 8 requêtes en échec
+# sur 122 (~1,6 s de coupure : SIGTERM reçu avant que kube-proxy retire le pod du Service).
+
+$ scripts/k8s-resilience.sh app
+[K8s] === Étape 10 : résilience, suppression des pods app un par un
+NAME                  READY   STATUS    RESTARTS   AGE   IP           NODE                    NOMINATED NODE   READINESS GATES
+app-5d85b69b4-dfrm2   1/1     Running   0          83s   10.244.0.7   ai-jobs-control-plane   <none>           <none>
+app-5d85b69b4-tgcks   1/1     Running   0          83s   10.244.0.6   ai-jobs-control-plane   <none>           <none>
+[K8s] 12:29:30.38 suppression de app-5d85b69b4-dfrm2
+pod "app-5d85b69b4-dfrm2" deleted from ai-jobs namespace
+[K8s] 2 pods app prêts de nouveau après 12 s
+NAME                  READY   STATUS    RESTARTS   AGE   IP            NODE                    NOMINATED NODE   READINESS GATES
+app-5d85b69b4-lwxtk   1/1     Running   0          12s   10.244.0.11   ai-jobs-control-plane   <none>           <none>
+app-5d85b69b4-tgcks   1/1     Running   0          97s   10.244.0.6    ai-jobs-control-plane   <none>           <none>
+[K8s] 12:29:42.23 suppression de app-5d85b69b4-tgcks
+pod "app-5d85b69b4-tgcks" deleted from ai-jobs namespace
+[K8s] 2 pods app prêts de nouveau après 11 s
+NAME                  READY   STATUS    RESTARTS   AGE   IP            NODE                    NOMINATED NODE   READINESS GATES
+app-5d85b69b4-jbdzv   1/1     Running   0          11s   10.244.0.12   ai-jobs-control-plane   <none>           <none>
+app-5d85b69b4-lwxtk   1/1     Running   0          23s   10.244.0.11   ai-jobs-control-plane   <none>           <none>
+[K8s] sonde http://127.0.0.1:30851/_stcore/health : 123 réponse(s) 200 sur 123 pendant l'opération
+[K8s] OK : pods recréés par le Deployment, dashboard disponible sans interruption
+# code de sortie : 0

@@ -1,7 +1,8 @@
 """Dashboard AI Jobs Market 2025–2026 — interface Streamlit.
 
 Affichage uniquement : la connexion est dans db.py, les requêtes SQL dans queries.py,
-les figures Plotly dans charts.py, le texte des analyses dans analyses.py.
+les figures Plotly dans charts.py, le texte des analyses dans analyses.py, l'appel à la
+gateway IA dans llm.py et le contexte envoyé au modèle dans assistant.py.
 Les résultats des requêtes sont gardés en cache (st.cache_data).
 Lancement : streamlit run app/app.py
 """
@@ -10,12 +11,21 @@ import logging
 import time
 
 import analyses
+import assistant
 import charts
 import db
+import llm
 import pandas as pd
 import queries
 import streamlit as st
-from formatting import format_count, format_int, format_period, format_score, format_usd
+from formatting import (
+    escape_markdown,
+    format_count,
+    format_int,
+    format_period,
+    format_score,
+    format_usd,
+)
 from sqlalchemy.exc import SQLAlchemyError
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s : %(message)s")
@@ -127,6 +137,90 @@ def show_figure(title: str, caption: str, figure, table: pd.DataFrame, columns: 
                 name: st.column_config.NumberColumn(format="localized") for name in numeric
             },
         )
+
+
+# Dernière réponse de l'assistant, gardée d'un affichage à l'autre avec les filtres pour
+# lesquels elle a été générée : un clic ailleurs ne relance pas de génération.
+ANSWER_KEY = "assistant_answer"
+
+
+def displayable(text: str) -> str:
+    """Texte généré par le modèle (ou message d'erreur de la gateway), affiché tel quel.
+
+    Rien n'est interprété : ni gras, ni lien, ni image (un lien ou une image glissés dans
+    la réponse ne doivent pas s'afficher comme tels), ni formule entre deux « $ ».
+    """
+    return escape_markdown(text).replace("$", "\\$")
+
+
+def show_answer(answer: dict) -> None:
+    """Dernière réponse, réaffichée sans nouvelle génération."""
+    show_text(f"**{escape_markdown(answer['title'])}**")
+    with st.container(border=True):
+        st.markdown(answer["text"])
+    st.caption(f"Réponse obtenue via la gateway IA (backend : {answer['backend']}).")
+
+
+def ask_assistant(config: llm.LlmConfig, title: str, prompt: list, filters) -> None:
+    """Génère une réponse en direct, puis la garde pour les affichages suivants.
+
+    Une erreur de l'IA (absente, 503, délai dépassé) s'affiche en message : jamais de trace
+    d'erreur, et le reste de la page est déjà affiché au-dessus.
+    """
+    show_text(f"**{escape_markdown(title)}**")
+    stream = llm.ChatStream(config, prompt)
+    started = time.perf_counter()
+    try:
+        with st.spinner("L'assistant rédige sa réponse…"), st.container(border=True):
+            text = st.write_stream(displayable(chunk) for chunk in stream)
+    except llm.LlmError as exc:
+        logger.warning("Assistant IA : %s", exc)
+        st.error(displayable(str(exc)))
+        return
+    if not text:
+        st.warning("Le modèle a renvoyé une réponse vide : réessayez.")
+        return
+    backend = escape_markdown(stream.backend or "inconnu")
+    elapsed = time.perf_counter() - started
+    logger.info("Assistant IA : réponse de %s en %.1f s (%d car.)", backend, elapsed, len(text))
+    st.caption(f"Réponse obtenue via la gateway IA (backend : {backend}).")
+    st.session_state[ANSWER_KEY] = {
+        "filters": filters,
+        "title": title,
+        "text": text,
+        "backend": backend,
+    }
+
+
+def show_assistant(config: llm.LlmConfig, context: str, filters) -> None:
+    """Boutons de l'assistant : une génération ne part que sur un clic, jamais à l'affichage.
+
+    Sans clic, la dernière réponse est réaffichée si elle porte sur les mêmes filtres.
+    """
+    summarize = st.button("Résumer la sélection", key="assistant_summary")
+    # Formulaire : taper la question ne relance pas la page, seul le bouton l'envoie
+    with st.form("assistant_form"):
+        question = st.text_area(
+            "Une question sur ces résultats",
+            max_chars=assistant.MAX_QUESTION_CHARS,
+            placeholder="Ex. : quel pays paie le mieux les profils Senior ?",
+            key="assistant_question",
+        )
+        asked = st.form_submit_button("Poser la question", key="assistant_ask")
+    if asked and not question.strip():
+        st.warning("Écrivez une question avant de l'envoyer.")
+    elif summarize or asked:
+        title = "Résumé de la sélection" if summarize else f"Question : {question.strip()}"
+        try:
+            prompt = assistant.messages(context, None if summarize else question)
+        except llm.LlmError as exc:  # prompt système illisible
+            st.error(displayable(str(exc)))
+            return
+        ask_assistant(config, title, prompt, filters)
+    else:
+        answer = st.session_state.get(ANSWER_KEY)
+        if answer and answer["filters"] == filters:
+            show_answer(answer)
 
 
 # --------------------------------------------------------------------------- #
@@ -494,7 +588,41 @@ if nb_offres:
 
     show_text("**Limites communes aux deux analyses**\n" + bullets(analyses.ANALYSIS_LIMITS))
 
+# --------------------------------------------------------------------------- #
+# Assistant IA (issues #76, #77) : résumé et questions sur les résultats ci-dessus
+# --------------------------------------------------------------------------- #
+
+active_filters = {FILTER_LABELS[name]: values for name, values in selection.items() if values}
+
+st.subheader("Assistant IA")
+st.caption(
+    "Réponse générée par un modèle de langage, peut contenir des erreurs : vérifiez les "
+    "chiffres dans les graphiques et tableaux ci-dessus. Le modèle ne lit que les résultats "
+    "affichés pour les filtres actifs ; il n'interroge jamais la base."
+)
+try:
+    llm_config = llm.load_config()
+except llm.LlmError as exc:
+    llm_config = None
+    st.warning(f"**Assistant IA mal configuré.** {displayable(str(exc))}")
+
+if llm_config and not llm_config.enabled:
+    # Aucune requête vers la gateway (AI_ENABLED=false)
+    st.info("Assistant IA désactivé. Le reste du tableau de bord n'est pas concerné.")
+elif llm_config and not nb_offres:
+    st.info("Aucune offre ne correspond aux filtres : il n'y a rien à résumer.")
+elif llm_config:
+    results = {
+        "by_job": by_job,
+        "by_country": by_country,
+        "remote_work": remote_work,
+        "skills": skills,
+        "by_experience": by_experience,
+        "llm": llm_overall.assign(type_role=llm_overall["role_llm"].map(role_names)),
+        "by_skill": by_skill,
+    }
+    show_assistant(llm_config, assistant.build_context(active_filters, kpi, results), filters)
+
 # Une ligne par affichage complet, après les lignes « Requête … » des requêtes réellement
 # envoyées à MySQL : si elle est seule, toute la page est venue du cache.
-active_filters = {FILTER_LABELS[name]: values for name, values in selection.items() if values}
 logger.info("Page affichée : %d offre(s), filtres : %s", nb_offres, active_filters or "aucun")

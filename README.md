@@ -75,7 +75,8 @@ Raccourcis équivalents (si `make` est installé) : `make up` (démarre en arri�
 - **5 graphiques** : salaire par métier, salaire par pays, compétences les plus demandées, répartition du télétravail,
   salaire par niveau d'expérience ; chacun avec son tableau de données ;
 - **2 analyses originales** avec leur interprétation et leurs limites : les rôles LLM sont-ils mieux payés,
-  et quelles compétences vont avec les salaires les plus hauts.
+  et quelles compétences vont avec les salaires les plus hauts ;
+- **un assistant IA** (facultatif) qui résume la sélection ou répond à une question sur ces résultats ([§5](#5-assistant-ia-gateway-llm)).
 
 Tout suit les filtres. Si la base ne répond plus, la page affiche un message clair et un bouton « Réessayer ».
 
@@ -147,6 +148,8 @@ suffisantes en local). Le fichier `.env` n'est jamais commité.
 | `DB_HOST` / `DB_PORT` | `db` / `3306` | Adresse de la base vue par l'application (nom du service Compose) |
 | `APP_PORT` | `8501` | Port de la machine hôte vers Streamlit |
 | `COMPOSE_PROFILES` | `ia` | `ia` démarre Ollama ; vide = pas d'IA locale |
+| `AI_ENABLED` | `true` | `false` désactive l'assistant du dashboard : aucune requête à la gateway |
+| `LLM_MODE` | `auto` | Mode demandé à la gateway par l'assistant : `auto`, `ollama` ou `openrouter` |
 | `OLLAMA_URL` / `OLLAMA_MODEL` | `http://ollama:11434` / `qwen2.5:0.5b` | Modèle local utilisé par la gateway |
 | `OPENROUTER_API_KEY` | vide | Facultatif : active le secours OpenRouter |
 | `OPENROUTER_MODEL` | `qwen/qwen-2.5-7b-instruct` | Modèle utilisé sur OpenRouter |
@@ -171,8 +174,24 @@ L'application n'appelle jamais un modèle directement : elle passe par le servic
   est plafonné (`LLM_MAX_TOKENS`, 1024 par défaut) : une clé OpenRouter ne peut pas servir à autre chose.
 - Sans IA, la gateway reste saine et répond 503 : le dashboard n'en dépend pas pour démarrer.
 
-> L'assistant dans l'écran du dashboard est en cours ([#76](https://github.com/Calixteair/ai-jobs-docker/issues/76),
-> [#77](https://github.com/Calixteair/ai-jobs-docker/issues/77)) : la gateway est déployée et testée, l'interface ne l'appelle pas encore.
+**Dans le dashboard**, la zone « Assistant IA », en bas de page, propose deux actions :
+
+- **Résumer la sélection** : un résumé en français des indicateurs, graphiques et analyses pour les filtres actifs ;
+- **Poser une question** libre sur ces mêmes résultats (500 caractères au plus).
+
+- Le modèle ne reçoit que les **résultats déjà calculés par MySQL** pour les filtres actifs (extrait borné à
+  3 500 caractères), jamais la base ni le CSV. Sa réponse est seulement affichée : aucun SQL n'est généré ni exécuté.
+- Le prompt système est versionné dans [`app/prompts/assistant_systeme.txt`](app/prompts/assistant_systeme.txt).
+- Rien n'est généré à l'affichage de la page : seulement sur un clic. La réponse s'écrit au fil de l'eau et
+  reste affichée tant que les filtres ne changent pas. En local, sur CPU avec `qwen2.5:0.5b` : 4 à 7 s pour une
+  question, 17 à 41 s pour un résumé, plus d'une minute pour le tout premier (chargement du modèle).
+  Ce petit modèle se trompe souvent : il rend la stack autonome, les réponses fiables viennent du `qwen2.5:7b` du VPS.
+- Chaque réponse porte la mention « réponse générée par un modèle de langage, peut contenir des erreurs ».
+- **Désactivation** : `AI_ENABLED=false` dans `.env` (puis `docker compose up -d`) : la zone affiche
+  « Assistant IA désactivé » et aucune requête ne part. Si la gateway est absente, renvoie 503 ou ne répond pas
+  à temps (`LLM_TIMEOUT`, 60 s par défaut), la zone affiche un message clair ; le reste du dashboard n'est pas touché.
+- Côté application, le client est [`app/llm.py`](app/llm.py) (comme `db.py` pour MySQL) et le contexte
+  [`app/assistant.py`](app/assistant.py). Variables lues par l'app : `LLM_GATEWAY_URL`, `AI_ENABLED`, `LLM_MODE`, `LLM_TIMEOUT`.
 
 ## 6. Tests
 
@@ -183,22 +202,33 @@ L'application n'appelle jamais un modèle directement : elle passe par le servic
 | `make test` | Tests unitaires (nettoyage, requêtes, graphiques, analyses, gateway) et tests d'interface du dashboard (`streamlit.testing.AppTest`) |
 | `make test-int` | Tests d'intégration contre un vrai MySQL : schéma, import, et chaque requête du dashboard comparée au même calcul fait en pandas |
 | `make test-persistence` | **T7** : écrit une donnée, `down` / `up`, vérifie qu'elle est toujours là |
-| `make smoke` | **T1 à T5** sur la stack complète construite depuis zéro, puis suppression |
+| `make smoke` | **T1 à T5** sur la stack complète construite depuis zéro, puis suppression ; vérifie aussi l'**IA indisponible** : sans Ollama ni clé OpenRouter, la gateway reste saine et répond 503 (modes `ollama` et `auto`), le dashboard répond toujours 200 |
+| `make test-ia` | **IA de bout en bout** : gateway + Ollama (profil `ia`, `qwen2.5:0.5b`), une vraie génération en mode `ollama` (réponse 200, en-tête `X-LLM-Backend: ollama`), sans aucune clé. Aucun port publié ; le modèle reste dans le volume `<projet>_ollama_models` (cache), `IA_RESET=1` le supprime |
+| `make test-rebuild` | **T8** : supprime conteneurs, volumes et images, reconstruit sans cache, vérifie les 1 500 offres et la réponse de l'application (~1 min 30) |
 
 Correspondance avec les tests du sujet :
 
-| Test | Vérification | Automatisé par |
-|---|---|---|
-| T1 Construction | Les images se construisent | `make smoke` |
-| T2 Démarrage | Tous les services démarrent | `make smoke` |
-| T3 État | Les conteneurs sont `healthy` | `make smoke` |
-| T4 Web | `/_stcore/health` et la page d'accueil répondent 200 | `make smoke` |
-| T5 Connexion | L'application joint la base par son nom de service et y lit les 1 500 offres, puis joint la gateway | `make smoke` |
-| T6 Filtres | Les filtres changent les indicateurs, graphiques et analyses | `make test` (tests d'interface `AppTest`) ; essai dans l'application réelle : [`rapport/preuves/T6_filtres.txt`](rapport/preuves/T6_filtres.txt) |
-| T7 Persistance | Les données survivent à `down` / `up` | `make test-persistence` |
-| T8 Reconstruction | Tout se reconstruit depuis zéro | procédure du [§2](#2-arrêter-réinitialiser-reconstruire) ; `make smoke` reconstruit déjà toute la stack à chaque build de CI |
+| Test | Vérification | Automatisé par | Preuve |
+|---|---|---|---|
+| T1 Construction | Les images se construisent | `make smoke` | [`T1_build.txt`](rapport/preuves/T1_build.txt) |
+| T2 Démarrage | Tous les services démarrent | `make smoke` | [`T2_demarrage.txt`](rapport/preuves/T2_demarrage.txt) |
+| T3 État | Les conteneurs sont `healthy` | `make smoke` | [`T3_etat.txt`](rapport/preuves/T3_etat.txt) |
+| T4 Web | `/_stcore/health` et la page d'accueil répondent 200 | `make smoke` | [`T4_web.txt`](rapport/preuves/T4_web.txt), [`T4_dashboard.png`](rapport/preuves/T4_dashboard.png) |
+| T5 Connexion | L'application joint la base par son nom de service et y lit les 1 500 offres, puis joint la gateway | `make smoke` | [`T5_connexion.txt`](rapport/preuves/T5_connexion.txt) |
+| T6 Filtres | Les filtres changent les indicateurs, graphiques et analyses | `make test` (tests d'interface `AppTest`) | [`T6_filtres.txt`](rapport/preuves/T6_filtres.txt) (essai dans l'application réelle), [`T6_filtre_france.png`](rapport/preuves/T6_filtre_france.png) |
+| T7 Persistance | Les données survivent à `down` / `up` | `make test-persistence` | [`T7_persistance.txt`](rapport/preuves/T7_persistance.txt) |
+| T8 Reconstruction | Tout se reconstruit depuis zéro et les 1 500 offres sont réimportées | `make test-rebuild` (procédure du [§2](#2-arrêter-réinitialiser-reconstruire)) | [`T8_reconstruction.txt`](rapport/preuves/T8_reconstruction.txt) |
 
-Les mêmes commandes tournent dans la CI Jenkins à chaque PR ; les preuves sont dans [`rapport/preuves/`](rapport/preuves/).
+Les mêmes commandes tournent dans la CI Jenkins à chaque PR, sauf deux, trop longues ou dépendantes du réseau :
+- `make test-rebuild` : reconstruire sans cache retélécharge tous les paquets ; il ne tourne que sur `dev`, `main`
+  et les tags (les PR ont déjà T1 avec `make smoke`) ;
+- `make test-ia` : ne tourne que sur `dev`, `main`, les PR qui modifient la gateway, `compose.yaml`,
+  le `Makefile`, le `Jenkinsfile` ou `scripts/test_ia.sh`, et les builds lancés avec le paramètre `TEST_IA`.
+  Durée mesurée dans Jenkins : 2 min 21 s au premier build (image et modèle à télécharger), 36 s ensuite (modèle en cache).
+  En local : 22 s avec le modèle en cache, 35 s sans le modèle (~400 Mo), ~16 min au tout premier
+  lancement (image `ollama/ollama` de 5 Go à télécharger).
+
+Les preuves sont dans [`rapport/preuves/`](rapport/preuves/).
 
 ## 7. Environnements en ligne
 
@@ -236,8 +266,10 @@ manifests de [`k8s/`](k8s/).
 
 ```bash
 make k8s-up       # crée le cluster, construit les images, les charge dans le nœud (kind load), applique k8s/
-make k8s-status   # déploiements, pods, services, PVC et règles réseau du namespace ai-jobs
+make k8s-status   # déploiements, Job, pods, services, PVC et règles réseau du namespace ai-jobs
 # http://localhost:30851
+make k8s-test     # Job d'import rejoué, pods app supprimés (résilience), pod MySQL supprimé (persistance)
+make k8s-import   # relance seulement le Job d'import et affiche ses logs
 make k8s-down     # supprime le cluster et ses données
 ```
 
@@ -246,11 +278,17 @@ make k8s-down     # supprime le cluster et ses données
 | `.env` | ConfigMap `ai-jobs-config` + Secrets `ai-jobs-db`, `ai-jobs-llm` (valeurs pédagogiques) |
 | service `db`, volume `mysql_data` | Deployment `mysql` (stratégie `Recreate`), PVC `mysql-data`, Service `mysql` |
 | service `app`, port 8501 | Deployment `app` (2 répliques, sondes sur `/_stcore/health`), Service NodePort 30851 |
-| service `gateway`, réseau interne | Deployment `gateway`, Service `gateway`, NetworkPolicy : seule l'app joint la gateway et la base |
+| service `gateway`, réseau interne | Deployment `gateway`, Service `gateway`, NetworkPolicy : seule l'app joint la gateway ; la base n'accepte que l'app et le Job d'import |
+| import au premier démarrage de `db` | Job `mysql-import` (`import-job.yaml`), même image et même logique d'import |
 | healthcheck `db-healthcheck` | `startupProbe` et `readinessProbe` de MySQL |
 
 - L'import réutilise l'image `db` : le CSV nettoyé et les scripts d'initialisation sont dans l'image,
-  donc une base vide est remplie à son premier démarrage, comme avec Compose.
+  donc une base vide est remplie à son premier démarrage, comme avec Compose. Le Job `mysql-import` rejoue
+  la même logique contre le Service `mysql` à chaque `make k8s-up` : sans effet sur une base complète
+  (1 500 offres, aucun doublon), réimport d'une base vidée. Il finit en `Completed`.
+- `make k8s-test` (`scripts/k8s-resilience.sh`) prouve la résilience (pods app supprimés, dashboard sans
+  coupure), la persistance (pod MySQL supprimé, données retrouvées sur le PVC) et l'idempotence du Job ;
+  sorties réelles dans [`rapport/preuves/K8s_*`](rapport/preuves/).
 - Les pods tournent sans root, avec un système de fichiers en lecture seule, sans privilèges ni jeton d'API Kubernetes.
 - Pas de pod Ollama dans le cluster local : l'assistant y est indisponible, ou passe par OpenRouter si une clé
   est mise dans le Secret `ai-jobs-llm`.
@@ -261,7 +299,8 @@ make k8s-down     # supprime le cluster et ses données
 ```
 .
 ├── app/                      # dashboard Streamlit : app.py (page), db.py (connexion), queries.py (SQL),
-│                             #   charts.py (graphiques), analyses.py (interprétations), formatting.py
+│                             #   charts.py (graphiques), analyses.py (interprétations), formatting.py,
+│                             #   llm.py (appel à la gateway), assistant.py + prompts/ (assistant IA)
 ├── data/                     # dataset brut ai_jobs_market_2025_2026.csv
 ├── pipeline/                 # nettoyage du dataset (cleaning.py), exécuté au build de l'image db
 ├── database/
@@ -276,7 +315,7 @@ make k8s-down     # supprime le cluster et ses données
 ├── k8s/                      # bonus Kubernetes (Kind)
 ├── deploy/                   # déploiement sur le VPS (staging, prod, prod Kubernetes)
 ├── tests/                    # tests unitaires et d'intégration (pytest)
-├── scripts/                  # smoke tests T1–T5 et test de persistance T7
+├── scripts/                  # smoke tests T1–T5, persistance T7, reconstruction T8, test IA de bout en bout
 ├── docs/                     # cadrage, roadmap, documentation data, mise en place du VPS
 ├── rapport/                  # rapport et preuves des tests
 ├── Makefile                  # commandes communes (local et CI)

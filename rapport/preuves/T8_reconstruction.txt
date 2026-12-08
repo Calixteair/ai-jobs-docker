@@ -1,0 +1,69 @@
+# Test T8 — reconstruction complète depuis zéro (2026-12-08 12:24)
+# Sortie de `make test-rebuild` (scripts/test_reconstruction.sh), qui enchaîne la procédure du README §2 :
+#   docker compose down -v --rmi all  →  docker compose build --no-cache  →  docker compose up -d --wait
+# puis vérifie que les 1 500 offres sont de nouveau en base et que l'application répond.
+# Poste local, dev (3a08a34) + fichiers de cette branche, Docker 29.7.2, Compose v5.5.0. Variables :
+#   COMPOSE_PROJECT_NAME=ai-jobs-preuves54, IMAGE_TAG=preuve : projet et images propres à ce test,
+#     d'autres essais tournaient en même temps sur la machine ;
+#   profil « ia » exclu par le script (--rmi all supprimerait sinon l'image Ollama de 5 Go) ;
+#   BUILDX_BUILDER=preuves54 (builder buildx en réseau hôte) : sur ce poste, le téléchargement de
+#     numpy depuis PyPI expirait systématiquement dans le réseau bridge de Docker, alors qu'il passe
+#     en 2 s depuis l'hôte. Problème de réseau du poste, sans lien avec le projet ; le build reste
+#     intégralement sans cache.
+
+$ BUILDX_BUILDER=preuves54 COMPOSE_PROJECT_NAME=ai-jobs-preuves54 IMAGE_TAG=preuve make test-rebuild
+./scripts/test_reconstruction.sh
+[T8] 1. Suppression : docker compose down -v --rmi all
+     images supprimées : ai-jobs-gateway:preuve ai-jobs-app:preuve ai-jobs-db:preuve
+     volume ai-jobs-preuves54_mysql_data supprimé
+[T8] 2. Reconstruction sans cache : docker compose build --no-cache
+ Image ai-jobs-app:preuve Building
+ Image ai-jobs-db:preuve Building
+ Image ai-jobs-gateway:preuve Building
+ Image ai-jobs-app:preuve Built
+ Image ai-jobs-db:preuve Built
+ Image ai-jobs-gateway:preuve Built
+     3 images reconstruites en 58 s
+[T8] 3. Démarrage : docker compose up -d --wait
+ Network ai-jobs-preuves54_backend Creating
+ Network ai-jobs-preuves54_backend Creating
+ Volume ai-jobs-preuves54_mysql_data Creating
+ Volume ai-jobs-preuves54_mysql_data Creating
+ Volume ai-jobs-preuves54_mysql_data Created
+ Volume ai-jobs-preuves54_mysql_data Created
+ Network ai-jobs-preuves54_backend Created
+ Network ai-jobs-preuves54_backend Created
+ Container ai-jobs-preuves54-gateway-1 Creating
+ Container ai-jobs-preuves54-db-1 Creating
+ Container ai-jobs-preuves54-gateway-1 Created
+ Container ai-jobs-preuves54-db-1 Created
+ Container ai-jobs-preuves54-app-1 Creating
+ Container ai-jobs-preuves54-app-1 Created
+ Container ai-jobs-preuves54-gateway-1 Starting
+ Container ai-jobs-preuves54-db-1 Starting
+ Container ai-jobs-preuves54-gateway-1 Started
+ Container ai-jobs-preuves54-db-1 Started
+ Container ai-jobs-preuves54-db-1 Waiting
+ Container ai-jobs-preuves54-db-1 Healthy
+ Container ai-jobs-preuves54-app-1 Starting
+ Container ai-jobs-preuves54-app-1 Started
+ Container ai-jobs-preuves54-db-1 Waiting
+ Container ai-jobs-preuves54-gateway-1 Waiting
+ Container ai-jobs-preuves54-app-1 Waiting
+ Container ai-jobs-preuves54-gateway-1 Healthy
+ Container ai-jobs-preuves54-db-1 Healthy
+ Container ai-jobs-preuves54-app-1 Healthy
+     app : Up 6 seconds (healthy)
+     db : Up 22 seconds (healthy)
+     gateway : Up 22 seconds (healthy)
+     stack saine en 23 s
+[T8] 4. Données réimportées depuis le CSV
+     1500 offres dans la table jobs
+[T8] 5. Application accessible sur http://localhost:8501
+     /_stcore/health : 200
+[T8] OK : stack reconstruite depuis zéro en 82 s, 1500 offres retrouvées
+
+# OK : après suppression des conteneurs, du volume mysql_data et des trois images du projet, tout est
+# reconstruit sans cache, la base est recréée et le CSV réimporté (1 500 offres), l'application répond.
+# Durées mesurées : 82 s au total (build sans cache 58 s, démarrage jusqu'aux healthchecks 23 s).
+# Exécution précédente (12:22), mêmes conditions : 109 s (build 85 s, démarrage 23 s).
