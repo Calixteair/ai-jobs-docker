@@ -75,6 +75,13 @@ spec:
             periodSeconds: 20
             timeoutSeconds: 5
             failureThreshold: 3
+          # À la suppression d'un pod, Kubernetes envoie SIGTERM en même temps qu'il le retire du Service :
+          # kube-proxy met une à deux secondes à suivre, et les requêtes qu'il envoie encore au pod
+          # arrêté échouent (mesuré par scripts/k8s-resilience.sh). Le pod continue donc de répondre 5 s.
+          lifecycle:
+            preStop:
+              exec:
+                command: [sleep, "5"]
           volumeMounts:
             - {name: tmp, mountPath: /tmp}
             - {name: streamlit, mountPath: /home/app/.streamlit}

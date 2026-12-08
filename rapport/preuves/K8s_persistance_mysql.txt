@@ -1,0 +1,26 @@
+# Bonus Kubernetes — étape 11 : persistance de la base (2026-12-08)
+# Cluster Kind local « ai-jobs », script rejouable scripts/k8s-resilience.sh (make k8s-test).
+# Comme pour T7, compter les lignes ne suffit pas (une base perdue serait réimportée avec les mêmes
+# volumes) : un marqueur unique est écrit dans MySQL, le pod est supprimé, le Deployment en crée un
+# nouveau qui remonte le même PVC, et le marqueur est relu. La synchro du nouveau pod ne rejoue rien.
+
+$ scripts/k8s-resilience.sh mysql
+[K8s] === Étape 11 : persistance, suppression du pod MySQL
+NAME         STATUS   VOLUME                                     CAPACITY   ACCESS MODES   STORAGECLASS   VOLUMEATTRIBUTESCLASS   AGE
+mysql-data   Bound    pvc-96f2ffbf-1910-4f3d-95ec-d76f2774548e   2Gi        RWO            standard       <unset>                 111s
+NAME                     READY   STATUS    RESTARTS   AGE    IP            NODE                    NOMINATED NODE   READINESS GATES
+mysql-5bc469b55d-9lrxv   1/1     Running   0          111s   10.244.0.10   ai-jobs-control-plane   <none>           <none>
+[K8s] marqueur écrit : k8s-1796729396-21533 ; volumes avant : 1500/93/9428
+[K8s] suppression de mysql-5bc469b55d-9lrxv
+pod "mysql-5bc469b55d-9lrxv" deleted from ai-jobs namespace
+[K8s] nouveau pod mysql-5bc469b55d-cr85b prêt après 6 s
+NAME                     READY   STATUS    RESTARTS   AGE   IP            NODE                    NOMINATED NODE   READINESS GATES
+mysql-5bc469b55d-cr85b   1/1     Running   0          6s    10.244.0.13   ai-jobs-control-plane   <none>           <none>
+NAME         STATUS   VOLUME                                     CAPACITY   ACCESS MODES   STORAGECLASS   VOLUMEATTRIBUTESCLASS   AGE
+mysql-data   Bound    pvc-96f2ffbf-1910-4f3d-95ec-d76f2774548e   2Gi        RWO            standard       <unset>                 118s
+[schema-sync] schéma à jour (3962b8bee248), rien à rejouer
+[K8s] pod avant : mysql-5bc469b55d-9lrxv / après : mysql-5bc469b55d-cr85b
+[K8s] marqueur retrouvé : 1 ; volumes après : 1500/93/9428
+[K8s] offres lues par l'app (pod app → Service mysql) : 1500
+[K8s] OK : nouveau pod, mêmes données (PVC mysql-data)
+# code de sortie : 0
