@@ -29,10 +29,21 @@ class SseStream(httpx.AsyncByteStream):
 class FakeBackends:
     """Ollama et OpenRouter simulés ; chaque appel est enregistré."""
 
-    def __init__(self, ollama_up=True, model_installed=True, ollama_chat_status=200, sse=False):
+    def __init__(
+        self,
+        ollama_up=True,
+        model_installed=True,
+        ollama_chat_status=200,
+        sse=False,
+        ollama_chat_down=False,
+        openrouter_status=200,
+    ):
         self.ollama_up = ollama_up
         self.model_installed = model_installed
         self.ollama_chat_status = ollama_chat_status
+        # Sonde réussie puis Ollama injoignable au moment de la génération (PC éteint entre-temps)
+        self.ollama_chat_down = ollama_chat_down
+        self.openrouter_status = openrouter_status
         self.sse = sse
         self.sent: list[httpx.Request] = []
 
@@ -41,7 +52,7 @@ class FakeBackends:
         self.sent.append(request)
         if url.startswith(OLLAMA):
             return self.ollama(url)
-        return httpx.Response(200, json={"backend": "openrouter"})
+        return httpx.Response(self.openrouter_status, json={"backend": "openrouter"})
 
     def ollama(self, url: str) -> httpx.Response:
         if not self.ollama_up:
@@ -49,6 +60,8 @@ class FakeBackends:
         if url.endswith("/api/tags"):
             models = [{"name": "qwen3:8b"}] if self.model_installed else []
             return httpx.Response(200, json={"models": models})
+        if self.ollama_chat_down:
+            raise httpx.ConnectError("PC éteint pendant la requête")
         if self.sse:
             return httpx.Response(
                 200, headers={"content-type": "text/event-stream"}, stream=SseStream(SSE_CHUNKS)
@@ -119,6 +132,39 @@ def test_auto_falls_back_when_ollama_fails_after_probe():
 def test_auto_without_key_and_without_ollama_is_503():
     resp = chat(make_client(FakeBackends(ollama_up=False), key=""), "auto")
     assert resp.status_code == 503
+    assert "OpenRouter n'est pas configuré" in resp.json()["error"]["message"]
+
+
+def test_auto_without_key_uses_ollama_alone():
+    backends = FakeBackends()
+    resp = chat(make_client(backends, key=""), "auto")
+    assert resp.headers["X-LLM-Backend"] == "ollama"
+    assert not any(url.startswith(OPENROUTER) for url in backends.calls)
+
+
+def test_auto_falls_back_when_ollama_drops_after_probe():
+    backends, clock = FakeBackends(ollama_chat_down=True), Clock()
+    client = make_client(backends, clock=clock)
+    assert chat(client, "auto").headers["X-LLM-Backend"] == "openrouter"
+    # Sonde invalidée : la requête suivante revérifie Ollama sans attendre la fin du TTL
+    chat(client, "auto")
+    assert backends.count("/api/tags") == 2
+
+
+def test_ollama_mode_uses_the_gateway_model():
+    backends = FakeBackends()
+    resp = chat(make_client(backends), "ollama")
+    assert resp.status_code == 200
+    assert resp.headers["X-LLM-Backend"] == "ollama"
+    assert resp.json() == {"backend": "ollama"}
+    assert sent_body(backends)["model"] == "qwen3:8b"
+    assert backends.calls[-1] == f"{OLLAMA}/v1/chat/completions"
+
+
+def test_ollama_mode_unreachable_during_request_is_502():
+    resp = chat(make_client(FakeBackends(ollama_chat_down=True)), "ollama")
+    assert resp.status_code == 502
+    assert "ollama" in resp.json()["error"]["message"]
 
 
 def test_ollama_mode_never_uses_openrouter():
@@ -144,6 +190,14 @@ def test_openrouter_mode_skips_ollama():
 
 def test_openrouter_mode_without_key_is_503():
     assert chat(make_client(FakeBackends(), key=""), "openrouter").status_code == 503
+
+
+def test_openrouter_error_is_relayed_without_trying_ollama():
+    backends = FakeBackends(openrouter_status=429)
+    resp = chat(make_client(backends), "openrouter")
+    assert resp.status_code == 429
+    assert resp.headers["X-LLM-Backend"] == "openrouter"
+    assert not any(url.startswith(OLLAMA) for url in backends.calls)
 
 
 def test_real_model_and_key_are_set_by_the_gateway():
@@ -187,6 +241,13 @@ def test_health_and_backends_status():
     status = client.get("/v1/backends").json()
     assert status["ollama"] == {"available": False, "model": "qwen3:8b"}
     assert status["openrouter"]["configured"] is False
+
+
+def test_backends_status_when_both_are_ready():
+    status = make_client(FakeBackends()).get("/v1/backends").json()
+    assert status["modes"] == ["auto", "ollama", "openrouter"]
+    assert status["ollama"] == {"available": True, "model": "qwen3:8b"}
+    assert status["openrouter"] == {"configured": True, "model": "vendor/model"}
 
 
 def test_concurrent_requests_share_one_probe():
