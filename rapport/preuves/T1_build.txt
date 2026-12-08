@@ -1,0 +1,24 @@
+# Test T1 — construction des images (2026-12-08 12:06)
+# Sortie de `make smoke` (scripts/smoke.sh), étape T1, sur dev (3a08a34) + compose.yaml de cette branche.
+# Docker 29.7.2, Compose v5.5.0. Lancé avec IMAGE_TAG=preuve (images ai-jobs-*:preuve, pour ne pas
+# écraser les :local d'autres essais en cours sur la même machine) ; profil « ia » exclu par smoke.sh.
+# Build avec cache ici : la reconstruction complète sans cache est prouvée par T8 (T8_reconstruction.txt).
+
+$ IMAGE_TAG=preuve make smoke
+./scripts/smoke.sh
+[T1] Construction des images
+ Image ai-jobs-app:preuve Building
+ Image ai-jobs-db:preuve Building
+ Image ai-jobs-gateway:preuve Building
+ Image ai-jobs-app:preuve Built
+ Image ai-jobs-db:preuve Built
+ Image ai-jobs-gateway:preuve Built
+
+[T1] Les trois images construites, vues par `docker compose images` (stack gardée avec KEEP_STACK=1)
+CONTAINER           REPOSITORY          TAG                 PLATFORM            IMAGE ID            SIZE                CREATED
+ai-jobs-app-1       ai-jobs-app         preuve              linux/amd64         64a923de9043        674MB               About a minute ago
+ai-jobs-db-1        ai-jobs-db          preuve              linux/amd64         422a56051fa5        818MB               3 minutes ago
+ai-jobs-gateway-1   ai-jobs-gateway     preuve              linux/amd64         984ed8a20b05        137MB               3 minutes ago
+
+# OK : application (Dockerfile), base (database/Dockerfile) et gateway (gateway/Dockerfile) se
+# construisent sans erreur. L'image db embarque le CSV nettoyé au build (pipeline/cleaning.py).

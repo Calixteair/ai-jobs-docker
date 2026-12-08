@@ -98,6 +98,23 @@ pipeline {
           }
         }
 
+        stage('Reconstruction T8') {
+          // Rebuild complet sans cache : plusieurs minutes et tous les paquets retéléchargés.
+          // Les PR ont déjà T1 (build) dans les smoke tests ; T8 tourne là où l'on livre.
+          when { expression { livraison() } }
+          steps {
+            // Tag d'images propre à l'exécuteur : --rmi all ne supprime que les images de ce test
+            sh '''
+              export SMOKE_HOST=docker
+              export APP_PORT=$((8601 + EXECUTOR_NUMBER))
+              export COMPOSE_PROJECT_NAME="ai-jobs-t8-$EXECUTOR_NUMBER"
+              export IMAGE_TAG="t8-$EXECUTOR_NUMBER"
+              cp .env.example .env
+              make test-rebuild
+            '''
+          }
+        }
+
         stage('Scan de secrets (gitleaks)') {
           steps { scanSecrets() }
         }
