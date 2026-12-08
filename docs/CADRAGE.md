@@ -42,6 +42,7 @@ Le correcteur doit pouvoir **cloner, suivre le README, `docker compose up --buil
 - **CI/CD Jenkins** (`jenkins.calixteair.fr`, serveur auto-hébergé) : lint, tests unitaires/intégration, tests T1–T7 automatisés, déploiement.
 - **CD vers le VPS** : environnement *staging* (branche `dev`) et *prod* (branche `main`).
 - **Gestion agile** : GitHub Projects (backlog, sprints, board).
+- **Assistant IA** (issues #76 à #78) : une zone du dashboard résume en français les résultats affichés pour les filtres actifs et répond à des questions libres sur ces résultats. Le modèle ne reçoit qu'un extrait borné des résultats MySQL, ne génère aucun SQL exécuté, et le dashboard fonctionne sans lui (`AI_ENABLED=false`, gateway absente ou en erreur). L'application passe toujours par la **gateway LLM** (`gateway:8000`, API compatible OpenAI), qui choisit le backend : Ollama (petit modèle `qwen2.5:0.5b` en local, profil `ia` ; `qwen2.5:7b` pour les environnements du VPS), OpenRouter en secours.
 
 ### 2.3 Hors périmètre
 
@@ -119,6 +120,21 @@ Navigateur ──► :8501 ┌──────────────┐  ré
 - `db` : healthcheck `mysqladmin ping`, scripts d'init montés sur `/docker-entrypoint-initdb.d` (exécutés **uniquement au premier démarrage**, volume vide).
 - `app` : `depends_on: db: condition: service_healthy`, `restart: unless-stopped`.
 - MySQL **n'est pas publié** sur l'hôte.
+
+Extension IA : deux services de plus sur le même réseau, ni l'un ni l'autre publié sur l'hôte.
+
+```
+                     ┌──────────────┐  LLM_GATEWAY_URL   ┌──────────────┐  OLLAMA_URL  ┌──────────────┐
+                     │  app         │ ─────────────────► │  gateway     │ ───────────► │  ollama      │
+                     │  (llm.py)    │  gateway:8000      │  FastAPI     │ ollama:11434 │  profil ia   │
+                     └──────────────┘                    └──────┬───────┘              └──────┬───────┘
+                                                                │ secours HTTPS               │
+                                                                ▼ (si clé fournie)     volume ollama_models
+                                                           OpenRouter
+```
+
+- `app` n'a aucune dépendance de démarrage sur `gateway` ni `ollama` : sans IA, seule la zone « Assistant IA » affiche un message.
+- Le modèle réel est fixé par la gateway (`OLLAMA_MODEL`, `OPENROUTER_MODEL`) ; l'application ne choisit que le mode (`LLM_MODE` : `auto`, `ollama`, `openrouter`).
 
 ### 5.2 Environnements déployés (VPS `calixteair.fr`)
 

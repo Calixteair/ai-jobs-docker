@@ -15,6 +15,9 @@ services:
       DB_PASSWORD: ${MYSQL_PASSWORD:?Variable manquante, voir .env.example}
       # L'app ne parle qu'à la gateway, qui choisit le modèle (modes auto / ollama / openrouter)
       LLM_GATEWAY_URL: http://gateway:8000
+      # Assistant IA du dashboard (app/llm.py) : false = aucune requête à la gateway
+      AI_ENABLED: ${AI_ENABLED:-true}
+      LLM_MODE: ${LLM_MODE:-auto}
     ports:
       # Seul port publié de la stack
       - "${APP_PORT:-8501}:8501"

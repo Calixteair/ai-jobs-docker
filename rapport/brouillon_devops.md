@@ -213,7 +213,7 @@ L'application ne parle jamais directement à un modèle. Elle envoie ses requêt
 | `openrouter` | OpenRouter directement |
 
 Raisons :
-- **Le dashboard ne dépend pas de l'IA** : sans modèle disponible, la gateway reste saine et répond 503, et le reste du dashboard fonctionne normalement (l'assistant dans l'interface est en cours de développement, issues #76 et #77).
+- **Le dashboard ne dépend pas de l'IA** : sans modèle disponible, la gateway reste saine et répond 503, et le reste du dashboard fonctionne normalement (l'assistant de l'interface affiche alors un message ; partie app, §9.7).
 - **La clé OpenRouter reste dans la gateway** : l'application ne la voit jamais. La gateway ne relaie qu'une liste fermée de champs et plafonne la longueur des réponses : la clé ne peut pas servir à interroger un autre modèle ou à générer des réponses sans limite.
 - **Le modèle est un réglage d'environnement** : passer d'un modèle à un autre ne demande aucune modification de l'application.
 

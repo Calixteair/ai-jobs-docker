@@ -4,12 +4,16 @@ La base est remplacée par une petite table jobs SQLite en mémoire : les requê
 queries.py s'y exécutent réellement, les KPI affichés se vérifient donc à la main.
 """
 
+import json
 import logging
 import re
 from pathlib import Path
 
 import analyses
+import assistant
 import db
+import httpx
+import llm
 import pytest
 import queries
 import streamlit as st
@@ -748,3 +752,214 @@ def test_logs_tell_which_queries_reached_the_database(connected, caplog):
         "Page affichée : 2 offre(s), filtres : {'Pays': ['USA']}",
         "Page affichée : 4 offre(s), filtres : aucun",
     ]
+
+
+# --------------------------------------------------------------------------- #
+# Assistant IA (issues #76, #77) : gateway remplacée par un faux transport
+# --------------------------------------------------------------------------- #
+
+DISCLAIMER = "Réponse générée par un modèle de langage, peut contenir des erreurs"
+
+
+def sse(*texts: str) -> bytes:
+    """Réponse en streaming au format OpenAI, telle que la gateway la relaie."""
+    events = [{"choices": [{"delta": {"content": text}}]} for text in texts]
+    return ("".join(f"data: {json.dumps(e)}\n\n" for e in events) + "data: [DONE]\n\n").encode()
+
+
+@pytest.fixture
+def gateway(monkeypatch):
+    """Fausse gateway : `gateway(handler)` ; renvoie la liste des requêtes reçues."""
+
+    def install(handler):
+        received = []
+
+        def record(request):
+            received.append(request)
+            return handler(request)
+
+        transport = httpx.MockTransport(record)
+        monkeypatch.setattr(
+            llm,
+            "make_client",
+            lambda config: httpx.Client(transport=transport, base_url="http://gw"),
+        )
+        return received
+
+    return install
+
+
+def answering(*texts: str, backend: str = "ollama"):
+    return lambda request: httpx.Response(
+        200, content=sse(*texts), headers={"X-LLM-Backend": backend}
+    )
+
+
+def raising(error: type[httpx.TransportError]):
+    """Gateway qui ne répond pas : délai dépassé, connexion refusée…"""
+
+    def handler(request):
+        raise error("pas de réponse", request=request)
+
+    return handler
+
+
+def summarize(at: AppTest) -> AppTest:
+    return at.button(key="assistant_summary").click().run()
+
+
+def ask(at: AppTest, question: str) -> AppTest:
+    at.text_area(key="assistant_question").input(question)
+    return at.button(key="assistant_ask").click().run()
+
+
+def test_assistant_zone_is_shown_with_its_warning(connected, gateway):
+    received = gateway(answering("ok"))
+
+    at = run_app()
+
+    assert "Assistant IA" in [subheader.value for subheader in at.subheader]
+    assert any(DISCLAIMER in caption.value for caption in at.caption)
+    assert at.button(key="assistant_summary").label == "Résumer la sélection"
+    # Rien n'est généré à l'affichage : seulement sur un clic
+    assert received == []
+
+
+def test_summary_is_generated_on_click_from_the_database_results(connected, gateway):
+    received = gateway(answering("Les rôles LLM ", "paient **plus** : 200 000 $."))
+
+    at = summarize(run_app())
+
+    assert not at.exception
+    assert not at.error
+    # Réponse affichée telle quelle : gras et « $ » ne sont pas interprétés
+    assert r"Les rôles LLM paient \*\*plus\*\* : 200 000 \$." in page_text(at)
+    assert any("backend : ollama" in caption.value for caption in at.caption)
+    body = json.loads(received[0].content)
+    assert body["model"] == "auto"
+    context = body["messages"][1]["content"]
+    # Contexte = résultats MySQL des requêtes du dashboard (4 offres de la base de test)
+    assert "Filtres actifs : aucun" in context
+    assert "LLM Engineer" in context
+    assert f"salaire annuel moyen 195{NBSP}000{NBSP}$" in context
+
+
+def test_summary_follows_the_filters(connected, gateway):
+    received = gateway(answering("ok"))
+
+    at = select(run_app(), "countries", "France")
+    summarize(at)
+
+    context = json.loads(received[0].content)["messages"][1]["content"]
+    assert "Filtres actifs : Pays = France." in context
+    assert "Data Scientist" not in context  # offre des USA, hors filtre
+
+
+def test_answer_stays_without_new_generation_until_filters_change(connected, gateway):
+    received = gateway(answering("Réponse gardée."))
+
+    at = summarize(run_app())
+    at.run()  # nouvel affichage sans clic
+
+    assert len(received) == 1
+    assert "Réponse gardée." in page_text(at)
+
+    select(at, "countries", "USA")
+    assert "Réponse gardée." not in page_text(at)
+    assert len(received) == 1
+
+
+def test_free_question_is_sent_with_the_context(connected, gateway):
+    received = gateway(answering("La France."))
+
+    at = ask(run_app(), "Quel pays paie le moins ?")
+
+    assert not at.exception
+    assert "La France." in page_text(at)
+    user = json.loads(received[0].content)["messages"][1]["content"]
+    assert "<question>\nQuel pays paie le moins ?\n</question>" in user
+    assert "<donnees>" in user
+
+
+def test_empty_question_is_not_sent(connected, gateway):
+    received = gateway(answering("ok"))
+
+    at = ask(run_app(), "   ")
+
+    assert received == []
+    assert "Écrivez une question" in at.warning[0].value
+
+
+def test_generated_text_never_reaches_the_database(connected, gateway, statements):
+    """Le modèle ne génère pas de SQL exécuté : sa réponse est seulement affichée."""
+    gateway(answering("DROP TABLE jobs; SELECT * FROM skills"))
+
+    at = run_app()
+    before = len(statements)
+    summarize(at)
+
+    assert len(statements) == before  # résultats déjà en cache, rien d'autre envoyé
+    assert kpi_values(at)["Offres"] == "4"
+
+
+def test_disabled_assistant_sends_no_request(connected, gateway, monkeypatch):
+    monkeypatch.setenv("AI_ENABLED", "false")
+    received = gateway(answering("ok"))
+
+    at = run_app()
+
+    assert any("Assistant IA désactivé" in info.value for info in at.info)
+    assert not [b for b in at.button if b.key == "assistant_summary"]
+    assert received == []
+    assert kpi_values(at)["Offres"] == "4"  # le reste du dashboard est là
+
+
+def test_invalid_configuration_is_explained(connected, monkeypatch):
+    monkeypatch.setenv("LLM_MODE", "inconnu")
+
+    at = run_app()
+
+    assert not at.exception
+    assert "Assistant IA mal configuré" in at.warning[0].value
+
+
+@pytest.mark.parametrize(
+    ("handler", "message"),
+    [
+        (
+            lambda request: httpx.Response(503, json={"error": {"message": "Ollama absent"}}),
+            "Assistant IA indisponible",
+        ),
+        (raising(httpx.ReadTimeout), "pas répondu à temps"),
+        (raising(httpx.ConnectError), "injoignable"),
+    ],
+    ids=["503", "timeout", "gateway-absente"],
+)
+def test_gateway_errors_are_shown_without_breaking_the_page(connected, gateway, handler, message):
+    gateway(handler)
+
+    at = summarize(run_app())
+
+    assert not at.exception
+    assert message in at.error[0].value
+    # Le reste de la page est toujours là, la base toujours « connectée »
+    assert kpi_values(at)["Offres"] == "4"
+    assert "Base connectée" in at.sidebar.success[0].value
+
+
+def test_missing_prompt_is_shown_without_request(connected, gateway, monkeypatch, tmp_path):
+    received = gateway(answering("ok"))
+    monkeypatch.setattr(assistant, "PROMPT_FILE", tmp_path / "absent.txt")
+
+    at = summarize(run_app())
+
+    assert not at.exception
+    assert "Prompt de l'assistant introuvable" in at.error[0].value
+    assert received == []
+
+
+def test_no_assistant_button_when_no_job_matches(connected, gateway):
+    at = select(select(run_app(), "countries", "France"), "experience_levels", "Lead (10+ yrs)")
+
+    assert any("rien à résumer" in info.value for info in at.info)
+    assert not [b for b in at.button if b.key == "assistant_summary"]
