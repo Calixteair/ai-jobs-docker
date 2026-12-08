@@ -1,0 +1,22 @@
+# Test T3 — état des conteneurs (2026-12-08 12:06)
+# Sortie de `make smoke` (scripts/smoke.sh), étape T3 : pour chaque service, le script lit
+# `docker compose ps --format '{{.Health}}'` et échoue si ce n'est pas « healthy ».
+# Même exécution que T1/T2 (dev 3a08a34, IMAGE_TAG=preuve, profil « ia » exclu).
+
+[T3] État des conteneurs
+     app : healthy
+     db : healthy
+     gateway : healthy
+
+[T3] Même état vu par `docker compose ps` (deuxième exécution, KEEP_STACK=1 make smoke à 12:06:44)
+NAME                IMAGE                    COMMAND                  SERVICE   CREATED          STATUS                    PORTS
+ai-jobs-app-1       ai-jobs-app:preuve       "streamlit run app.p…"   app       24 seconds ago   Up 8 seconds (healthy)    0.0.0.0:8501->8501/tcp, [::]:8501->8501/tcp
+ai-jobs-db-1        ai-jobs-db:preuve        "ai-jobs-entrypoint.…"   db        24 seconds ago   Up 24 seconds (healthy)   3306/tcp, 33060/tcp
+ai-jobs-gateway-1   ai-jobs-gateway:preuve   "uvicorn gateway:app…"   gateway   24 seconds ago   Up 24 seconds (healthy)   8000/tcp
+
+# OK : les trois services sont « healthy » grâce à leurs healthchecks :
+#   db      : db-healthcheck (ping TCP + synchro du schéma, database/bin/healthcheck.sh)
+#   app     : /_stcore/health de Streamlit (HEALTHCHECK du Dockerfile)
+#   gateway : /health de la gateway (HEALTHCHECK de gateway/Dockerfile)
+# Seul app publie un port (8501) ; db (3306) et gateway (8000) restent sur le réseau interne.
+# app démarre 16 s après db : il a attendu que db soit saine (fin de l'import).

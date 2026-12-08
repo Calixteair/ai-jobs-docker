@@ -1,9 +1,21 @@
-# Test T7 — persistance (2026-10-09 13:46)
+# Test T7 — persistance (2026-12-08 12:09)
+# Sortie de `make test-persistence` (scripts/test_persistance.sh) sur dev (3a08a34) + fichiers de cette
+# branche, poste local. Variables : IMAGE_TAG=preuve, DB_TEST_PORT=3391 (port libre), profil « ia » exclu.
+# Le script écrit un marqueur unique dans MySQL, supprime les conteneurs SANS -v (volume gardé),
+# redémarre, puis cherche le marqueur. Un simple comptage ne suffirait pas : si le volume était perdu,
+# l'import initial redonnerait les mêmes 1 500 lignes.
+
 $ make test-persistence
+./scripts/test_persistance.sh
 [T7] Démarrage de la base
-[T7] Écriture du marqueur t7-1791546403-16101
+[T7] Écriture du marqueur t7-1796728162-12238
 [T7] docker compose down (conteneurs supprimés, volume conservé)
 [T7] docker compose up
-[T7] Conteneur avant : 2f9572d7b83b / après : b39df59d006e
+[T7] Conteneur avant : 51d2fbe540bd / après : 84f38bdb9c15
 [T7] Marqueur retrouvé : 1
 [T7] OK : nouveau conteneur, données conservées dans le volume
+
+# OK : l'identifiant du conteneur change (nouveau conteneur) et le marqueur est retrouvé : les données
+# vivent dans le volume nommé mysql_data, pas dans le conteneur. Durée : 25 s (base vide au départ,
+# import des 1 500 offres compris). Le même test tourne en CI Jenkins à chaque build (étape
+# « Tests d'intégration MySQL »). Première exécution archivée le 2026-10-09 : même résultat.
