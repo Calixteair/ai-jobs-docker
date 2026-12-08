@@ -109,23 +109,42 @@ Toutes les vérifications passent par un `Makefile`. Le même `make smoke` tourn
 | Commande | Contenu | Tests du sujet |
 |---|---|---|
 | `make lint` | Style du code (ruff) | — |
-| `make test` | Tests unitaires (pytest) | — |
+| `make test` | Tests unitaires (pytest) et tests d'interface du dashboard (`AppTest`) | **T6** |
 | `make test-int` | Tests d'intégration contre un vrai MySQL en conteneur | T5 (requêtes) |
 | `make test-persistence` | Écrit une donnée, `down`, `up`, vérifie qu'elle est revenue dans un **nouveau** conteneur | **T7** |
 | `make smoke` | Construit toute la stack depuis zéro, attend les healthchecks, interroge l'application et la base, puis supprime tout | **T1 à T5** |
+| `make test-rebuild` | Supprime conteneurs, volume et images (`down -v --rmi all`), reconstruit sans cache, vérifie les 1 500 offres et la réponse de l'application | **T8** |
 
-Extrait de preuve du test T7 (`rapport/preuves/T7_persistance.txt`) :
+Chaque test du sujet a sa preuve dans `rapport/preuves/` : la sortie réelle de la commande, avec un en-tête qui dit comment elle a été produite.
+
+| Test | Preuve | Résultat |
+|---|---|---|
+| T1 Construction | `T1_build.txt` | 3 images construites (app 674 Mo, db 818 Mo, gateway 137 Mo) |
+| T2 Démarrage | `T2_demarrage.txt` | volume, réseau et 3 conteneurs créés ; `app` attend que `db` soit saine |
+| T3 État | `T3_etat.txt` | `app`, `db`, `gateway` : `healthy` |
+| T4 Web | `T4_web.txt`, `T4_dashboard.png` | `/_stcore/health` et `/` : 200 ; capture du dashboard |
+| T5 Connexion | `T5_connexion.txt` | MySQL 8.4.13 joint par le nom `db`, 1 500 offres lues ; gateway jointe par `gateway` |
+| T6 Filtres | `T6_filtres.txt`, `T6_filtre_france.png` | Pays = France : 66 offres, mêmes valeurs qu'en SQL direct |
+| T7 Persistance | `T7_persistance.txt` | nouveau conteneur, marqueur retrouvé dans le volume |
+| T8 Reconstruction | `T8_reconstruction.txt` | images, volume et conteneurs supprimés, rebuild sans cache, 1 500 offres réimportées, en 82 s |
+
+Extrait de la preuve T8 (`rapport/preuves/T8_reconstruction.txt`) :
 
 ```
-[T7] Écriture du marqueur t7-1791546403-16101
-[T7] docker compose down (conteneurs supprimés, volume conservé)
-[T7] docker compose up
-[T7] Conteneur avant : 2f9572d7b83b / après : b39df59d006e
-[T7] Marqueur retrouvé : 1
-[T7] OK : nouveau conteneur, données conservées dans le volume
+[T8] 1. Suppression : docker compose down -v --rmi all
+     images supprimées : ai-jobs-gateway:preuve ai-jobs-app:preuve ai-jobs-db:preuve
+[T8] 2. Reconstruction sans cache : docker compose build --no-cache
+     3 images reconstruites en 58 s
+[T8] 3. Démarrage : docker compose up -d --wait
+     stack saine en 23 s
+[T8] 4. Données réimportées depuis le CSV
+     1500 offres dans la table jobs
+[T8] OK : stack reconstruite depuis zéro en 82 s, 1500 offres retrouvées
 ```
 
-[Figure 3 : sortie de `make smoke` (T1 à T5 validés)]
+`--rmi all` et non `--rmi local` : `local` ne supprime que les images sans nom, or celles du projet sont nommées (`ai-jobs-app:local`…) ; elles survivraient et rien ne serait vraiment reconstruit.
+
+[Figure 3 : capture du dashboard, `rapport/preuves/T4_dashboard.png`]
 
 ### 10.2 Intégration continue (Jenkins)
 
@@ -136,12 +155,14 @@ Chaque pull request est testée automatiquement par Jenkins (serveur de l'équip
 | Lint, tests unitaires | Qualité et logique du code |
 | Tests d'intégration MySQL + T7 | Schéma, import et requêtes sur une vraie base ; persistance |
 | Smoke tests T1 à T5 | La stack complète se construit et fonctionne |
+| Reconstruction T8 | (branches `dev`, `main` et tags) Rebuild sans cache, 1 500 offres réimportées |
 | Scan de secrets (gitleaks) | Aucun mot de passe ou clé commité par erreur |
 | Images + scan Trivy | (branches `dev` et `main`) Vulnérabilités connues dans les images |
 | Publication + déploiement | (`dev` et tags) Voir l'extension 1 |
 
 Les builds de PR tournent **sans aucun identifiant** : une PR malveillante ne peut ni publier d'image ni déployer.
 Les conteneurs de test tournent dans un Docker isolé (Docker-in-Docker), avec un nom de projet et des ports propres à chaque exécuteur, pour que deux builds simultanés ne se gênent pas.
+T8 n'est pas lancé sur les PR : sans cache, il retélécharge tous les paquets Python et ajoute environ 1 min 30 au build (82 à 109 s mesurés en local), alors que les smoke tests vérifient déjà la construction (T1) à chaque PR. Il tourne là où l'on livre (`dev`, `main`, tags), avec des images au tag propre à l'exécuteur (`IMAGE_TAG`) : `--rmi all` ne peut pas supprimer celles d'un autre build.
 
 [Figure 4 : vue du pipeline dans Jenkins]
 

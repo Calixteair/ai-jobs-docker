@@ -184,21 +184,24 @@ L'application n'appelle jamais un modèle directement : elle passe par le servic
 | `make test-int` | Tests d'intégration contre un vrai MySQL : schéma, import, et chaque requête du dashboard comparée au même calcul fait en pandas |
 | `make test-persistence` | **T7** : écrit une donnée, `down` / `up`, vérifie qu'elle est toujours là |
 | `make smoke` | **T1 à T5** sur la stack complète construite depuis zéro, puis suppression |
+| `make test-rebuild` | **T8** : supprime conteneurs, volumes et images, reconstruit sans cache, vérifie les 1 500 offres et la réponse de l'application (~1 min 30) |
 
 Correspondance avec les tests du sujet :
 
-| Test | Vérification | Automatisé par |
-|---|---|---|
-| T1 Construction | Les images se construisent | `make smoke` |
-| T2 Démarrage | Tous les services démarrent | `make smoke` |
-| T3 État | Les conteneurs sont `healthy` | `make smoke` |
-| T4 Web | `/_stcore/health` et la page d'accueil répondent 200 | `make smoke` |
-| T5 Connexion | L'application joint la base par son nom de service et y lit les 1 500 offres, puis joint la gateway | `make smoke` |
-| T6 Filtres | Les filtres changent les indicateurs, graphiques et analyses | `make test` (tests d'interface `AppTest`) ; essai dans l'application réelle : [`rapport/preuves/T6_filtres.txt`](rapport/preuves/T6_filtres.txt) |
-| T7 Persistance | Les données survivent à `down` / `up` | `make test-persistence` |
-| T8 Reconstruction | Tout se reconstruit depuis zéro | procédure du [§2](#2-arrêter-réinitialiser-reconstruire) ; `make smoke` reconstruit déjà toute la stack à chaque build de CI |
+| Test | Vérification | Automatisé par | Preuve |
+|---|---|---|---|
+| T1 Construction | Les images se construisent | `make smoke` | [`T1_build.txt`](rapport/preuves/T1_build.txt) |
+| T2 Démarrage | Tous les services démarrent | `make smoke` | [`T2_demarrage.txt`](rapport/preuves/T2_demarrage.txt) |
+| T3 État | Les conteneurs sont `healthy` | `make smoke` | [`T3_etat.txt`](rapport/preuves/T3_etat.txt) |
+| T4 Web | `/_stcore/health` et la page d'accueil répondent 200 | `make smoke` | [`T4_web.txt`](rapport/preuves/T4_web.txt), [`T4_dashboard.png`](rapport/preuves/T4_dashboard.png) |
+| T5 Connexion | L'application joint la base par son nom de service et y lit les 1 500 offres, puis joint la gateway | `make smoke` | [`T5_connexion.txt`](rapport/preuves/T5_connexion.txt) |
+| T6 Filtres | Les filtres changent les indicateurs, graphiques et analyses | `make test` (tests d'interface `AppTest`) | [`T6_filtres.txt`](rapport/preuves/T6_filtres.txt) (essai dans l'application réelle), [`T6_filtre_france.png`](rapport/preuves/T6_filtre_france.png) |
+| T7 Persistance | Les données survivent à `down` / `up` | `make test-persistence` | [`T7_persistance.txt`](rapport/preuves/T7_persistance.txt) |
+| T8 Reconstruction | Tout se reconstruit depuis zéro et les 1 500 offres sont réimportées | `make test-rebuild` (procédure du [§2](#2-arrêter-réinitialiser-reconstruire)) | [`T8_reconstruction.txt`](rapport/preuves/T8_reconstruction.txt) |
 
-Les mêmes commandes tournent dans la CI Jenkins à chaque PR ; les preuves sont dans [`rapport/preuves/`](rapport/preuves/).
+Les mêmes commandes tournent dans la CI Jenkins à chaque PR, sauf `make test-rebuild` : reconstruire sans cache
+retélécharge tous les paquets, il ne tourne donc que sur `dev`, `main` et les tags (les PR ont déjà T1 avec `make smoke`).
+Les preuves sont dans [`rapport/preuves/`](rapport/preuves/).
 
 ## 7. Environnements en ligne
 
@@ -276,7 +279,7 @@ make k8s-down     # supprime le cluster et ses données
 ├── k8s/                      # bonus Kubernetes (Kind)
 ├── deploy/                   # déploiement sur le VPS (staging, prod, prod Kubernetes)
 ├── tests/                    # tests unitaires et d'intégration (pytest)
-├── scripts/                  # smoke tests T1–T5 et test de persistance T7
+├── scripts/                  # smoke tests T1–T5, test de persistance T7, reconstruction T8
 ├── docs/                     # cadrage, roadmap, documentation data, mise en place du VPS
 ├── rapport/                  # rapport et preuves des tests
 ├── Makefile                  # commandes communes (local et CI)
