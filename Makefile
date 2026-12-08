@@ -14,7 +14,7 @@ K8S_IMAGES   := ai-jobs-app:local ai-jobs-db:local ai-jobs-gateway:local
 KUBECTL      := kubectl --context kind-$(KIND_CLUSTER)
 
 .DEFAULT_GOAL := help
-.PHONY: help venv hooks lint format test env up down ps logs smoke db-up db-down db-reset db-shell db-logs test-persistence test-int k8s-up k8s-status k8s-down
+.PHONY: help venv hooks lint format test env up down ps logs smoke db-up db-down db-reset db-shell db-logs test-persistence test-rebuild test-int k8s-up k8s-status k8s-down
 
 help: ## Affiche cette aide
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "} {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
@@ -86,6 +86,9 @@ db-logs: ## Affiche les logs de la base
 
 test-persistence: .env ## Test T7 : les données survivent à down/up
 	./scripts/test_persistance.sh
+
+test-rebuild: .env ## Test T8 : supprime conteneurs, volumes et images, reconstruit sans cache, vérifie les 1 500 offres
+	./scripts/test_reconstruction.sh
 
 # Pods déjà là : ils gardent l'ancienne image :local, on les relance pour prendre la nouvelle.
 # Pas au premier lancement : relancer MySQL pendant son initialisation la laisserait incomplète.
