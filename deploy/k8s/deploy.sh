@@ -2,7 +2,8 @@
 # Déploie la seconde prod (Kubernetes) sur le VPS, en root : deploy/k8s/deploy.sh <version>
 #   <version> = v1.1.0 (images vX.Y.Z-<préfixe> d'une release) ou sha-<commit> (images <préfixe>-sha-<commit>).
 # Crée le cluster Kind s'il n'existe pas, charge les images Harbor dans le nœud (pas d'identifiants
-# de registre dans le cluster), crée les Secrets depuis OpenBao puis applique l'overlay.
+# de registre dans le cluster), crée les Secrets depuis OpenBao, applique l'overlay puis attend la fin
+# du Job d'import des données.
 set -euo pipefail
 
 CLUSTER=ai-jobs-k8s
@@ -107,10 +108,24 @@ images:
   - {name: ai-jobs-db, newName: ${REGISTRY}, newTag: $(image db "$1" | cut -d: -f2)}
   - {name: ai-jobs-gateway, newName: ${REGISTRY}, newTag: $(image gateway "$1" | cut -d: -f2)}
 YAML
+  # Job d'import terminé : supprimé puis recréé avec l'image de cette version (son modèle de pod est
+  # immuable). Rejoué à chaque déploiement, sans effet sur une base déjà complète.
+  "${KUBECTL[@]}" -n "$NS" delete job mysql-import --ignore-not-found
   "${KUBECTL[@]}" apply -k "$tmp"
   rm -rf "$tmp"
   restart_on_config_change
   "${KUBECTL[@]}" -n "$NS" rollout status deployment --timeout=300s
+  wait_import
+}
+
+wait_import() {
+  # Échec de l'import = déploiement en échec, avec les logs du Job
+  if ! "${KUBECTL[@]}" -n "$NS" wait --for=condition=complete job/mysql-import --timeout=600s; then
+    "${KUBECTL[@]}" -n "$NS" logs job/mysql-import --tail=50 >&2 || true
+    echo "Job mysql-import en échec" >&2
+    exit 1
+  fi
+  "${KUBECTL[@]}" -n "$NS" logs job/mysql-import
 }
 
 main() {

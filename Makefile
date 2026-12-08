@@ -14,7 +14,7 @@ K8S_IMAGES   := ai-jobs-app:local ai-jobs-db:local ai-jobs-gateway:local
 KUBECTL      := kubectl --context kind-$(KIND_CLUSTER)
 
 .DEFAULT_GOAL := help
-.PHONY: help venv hooks lint format test env up down ps logs smoke test-ia db-up db-down db-reset db-shell db-logs test-persistence test-rebuild test-int k8s-up k8s-status k8s-down
+.PHONY: help venv hooks lint format test env up down ps logs smoke test-ia db-up db-down db-reset db-shell db-logs test-persistence test-rebuild test-int k8s-up k8s-status k8s-import k8s-test k8s-down
 
 help: ## Affiche cette aide
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "} {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
@@ -95,19 +95,32 @@ test-rebuild: .env ## Test T8 : supprime conteneurs, volumes et images, reconstr
 
 # Pods déjà là : ils gardent l'ancienne image :local, on les relance pour prendre la nouvelle.
 # Pas au premier lancement : relancer MySQL pendant son initialisation la laisserait incomplète.
+# Le Job d'import terminé est supprimé avant l'apply : il est recréé, donc rejoué (sans effet sur une
+# base complète), et une nouvelle image ne heurte pas son modèle de pod immuable.
 k8s-up: .env ## Bonus K8s : crée le cluster Kind, y charge les images et applique k8s/ (http://localhost:30851)
 	kind get clusters | grep -qx $(KIND_CLUSTER) || kind create cluster --config k8s/kind-config.yaml
 	$(COMPOSE) build app db gateway
 	kind load docker-image --name $(KIND_CLUSTER) $(K8S_IMAGES)
 	if $(KUBECTL) -n ai-jobs get deployment mysql >/dev/null 2>&1; then \
+	  $(KUBECTL) -n ai-jobs delete job mysql-import --ignore-not-found && \
 	  $(KUBECTL) apply -k k8s/ && $(KUBECTL) -n ai-jobs rollout restart deployment; \
 	else \
 	  $(KUBECTL) apply -k k8s/; \
 	fi
 	$(KUBECTL) -n ai-jobs rollout status deployment --timeout=300s
+	$(KUBECTL) -n ai-jobs wait --for=condition=complete job/mysql-import --timeout=300s
 
 k8s-status: ## Bonus K8s : état des ressources du namespace ai-jobs
-	$(KUBECTL) -n ai-jobs get deployments,pods,services,pvc,networkpolicies -o wide
+	$(KUBECTL) -n ai-jobs get deployments,jobs,pods,services,pvc,networkpolicies -o wide
+
+k8s-import: ## Bonus K8s : relance le Job d'import (sans effet si la base est complète) et affiche ses logs
+	$(KUBECTL) -n ai-jobs delete job mysql-import --ignore-not-found
+	$(KUBECTL) apply -f k8s/import-job.yaml
+	$(KUBECTL) -n ai-jobs wait --for=condition=complete job/mysql-import --timeout=300s
+	$(KUBECTL) -n ai-jobs logs job/mysql-import
+
+k8s-test: ## Bonus K8s : résilience (pod app), persistance (pod MySQL) et rejeu du Job d'import
+	./scripts/k8s-resilience.sh
 
 k8s-down: ## Bonus K8s : supprime le cluster Kind (et donc ses données)
 	kind delete cluster --name $(KIND_CLUSTER)

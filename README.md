@@ -247,8 +247,10 @@ manifests de [`k8s/`](k8s/).
 
 ```bash
 make k8s-up       # crée le cluster, construit les images, les charge dans le nœud (kind load), applique k8s/
-make k8s-status   # déploiements, pods, services, PVC et règles réseau du namespace ai-jobs
+make k8s-status   # déploiements, Job, pods, services, PVC et règles réseau du namespace ai-jobs
 # http://localhost:30851
+make k8s-test     # Job d'import rejoué, pods app supprimés (résilience), pod MySQL supprimé (persistance)
+make k8s-import   # relance seulement le Job d'import et affiche ses logs
 make k8s-down     # supprime le cluster et ses données
 ```
 
@@ -257,11 +259,17 @@ make k8s-down     # supprime le cluster et ses données
 | `.env` | ConfigMap `ai-jobs-config` + Secrets `ai-jobs-db`, `ai-jobs-llm` (valeurs pédagogiques) |
 | service `db`, volume `mysql_data` | Deployment `mysql` (stratégie `Recreate`), PVC `mysql-data`, Service `mysql` |
 | service `app`, port 8501 | Deployment `app` (2 répliques, sondes sur `/_stcore/health`), Service NodePort 30851 |
-| service `gateway`, réseau interne | Deployment `gateway`, Service `gateway`, NetworkPolicy : seule l'app joint la gateway et la base |
+| service `gateway`, réseau interne | Deployment `gateway`, Service `gateway`, NetworkPolicy : seule l'app joint la gateway ; la base n'accepte que l'app et le Job d'import |
+| import au premier démarrage de `db` | Job `mysql-import` (`import-job.yaml`), même image et même logique d'import |
 | healthcheck `db-healthcheck` | `startupProbe` et `readinessProbe` de MySQL |
 
 - L'import réutilise l'image `db` : le CSV nettoyé et les scripts d'initialisation sont dans l'image,
-  donc une base vide est remplie à son premier démarrage, comme avec Compose.
+  donc une base vide est remplie à son premier démarrage, comme avec Compose. Le Job `mysql-import` rejoue
+  la même logique contre le Service `mysql` à chaque `make k8s-up` : sans effet sur une base complète
+  (1 500 offres, aucun doublon), réimport d'une base vidée. Il finit en `Completed`.
+- `make k8s-test` (`scripts/k8s-resilience.sh`) prouve la résilience (pods app supprimés, dashboard sans
+  coupure), la persistance (pod MySQL supprimé, données retrouvées sur le PVC) et l'idempotence du Job ;
+  sorties réelles dans [`rapport/preuves/K8s_*`](rapport/preuves/).
 - Les pods tournent sans root, avec un système de fichiers en lecture seule, sans privilèges ni jeton d'API Kubernetes.
 - Pas de pod Ollama dans le cluster local : l'assistant y est indisponible, ou passe par OpenRouter si une clé
   est mise dans le Secret `ai-jobs-llm`.
