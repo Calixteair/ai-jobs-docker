@@ -226,13 +226,15 @@ Trois niveaux, du plus rapide au plus réaliste :
 | IA indisponible | `make smoke` | Stack sans Ollama ni clé : la gateway reste `healthy`, répond 503 en modes `ollama` et `auto`, le dashboard répond toujours 200 | chaque build |
 | IA de bout en bout | `make test-ia` | Gateway + conteneur Ollama (`qwen2.5:0.5b`), sans clé : Ollama vu disponible, puis une génération en mode `ollama` qui répond 200 avec l'en-tête `X-LLM-Backend: ollama` | `dev`, `main`, PR qui touchent l'IA |
 
-Durées mesurées de `make test-ia` (poste local, processeur seul) :
+Durées mesurées de `make test-ia` (processeur seul) :
 
-| Situation | Durée |
-|---|---|
-| Tout premier lancement (image `ollama/ollama` de 5 Go + modèle) | ~16 min |
-| Image présente, modèle à télécharger (~400 Mo) | 35 s |
-| Modèle en cache | 22 s (dont 2 à 3 s de génération) |
+| Situation | Jenkins | Poste local |
+|---|---|---|
+| Tout premier lancement (image `ollama/ollama` de 5 Go + modèle) | 2 min 21 s | ~16 min (connexion plus lente) |
+| Image présente, modèle à télécharger (~400 Mo) | — | 35 s |
+| Modèle en cache | **36 s** | 22 s (dont 2 à 3 s de génération) |
+
+Sur un build de PR qui le lance, le pipeline passe ainsi d'environ 2 min 15 s à 2 min 50 s pour l'ensemble des tests (modèle en cache). L'étape « IA indisponible » ajoutée au smoke dure moins d'une seconde.
 
 Choix :
 - **Cache du modèle** : le modèle est gardé dans le volume Docker du test (`ai-jobs-ia-<exécuteur>_ollama_models`), que le test ne supprime pas. Dans Jenkins, ce volume reste dans le démon Docker isolé d'un build à l'autre : seul le premier build de chaque exécuteur télécharge l'image et le modèle. Un volume par exécuteur évite que deux builds simultanés écrivent le même modèle.

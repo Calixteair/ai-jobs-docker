@@ -202,7 +202,8 @@ Correspondance avec les tests du sujet :
 Les mêmes commandes tournent dans la CI Jenkins à chaque PR ; les preuves sont dans [`rapport/preuves/`](rapport/preuves/).
 Exception : `make test-ia` ne tourne que sur `dev`, `main`, les PR qui modifient la gateway, `compose.yaml`,
 le `Makefile`, le `Jenkinsfile` ou `scripts/test_ia.sh`, et les builds lancés avec le paramètre `TEST_IA`.
-Mesuré en local : 22 s avec le modèle en cache, 35 s sans le modèle (~400 Mo), ~16 min au tout premier
+Durée mesurée dans Jenkins : 2 min 21 s au premier build (image et modèle à télécharger), 36 s ensuite (modèle en cache).
+En local : 22 s avec le modèle en cache, 35 s sans le modèle (~400 Mo), ~16 min au tout premier
 lancement (image `ollama/ollama` de 5 Go à télécharger).
 
 ## 7. Environnements en ligne
