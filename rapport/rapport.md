@@ -443,7 +443,7 @@ Les limites du dataset (section 2.4) sont affichées dès l'accueil et rappelée
 
 ### 10.1 Procédure
 
-Toutes les vérifications passent par un `Makefile`, et les mêmes commandes tournent en local et dans l'intégration continue : un test vert en local l'est aussi en CI. `make smoke` construit la stack depuis zéro, attend les healthchecks, interroge l'application et la base, puis supprime tout (T1 à T5) ; `make test` lance les tests unitaires et les tests d'interface du dashboard sans navigateur (`AppTest`, T6) ; `make test-persistence` couvre T7 et `make test-rebuild` T8. S'y ajoutent les tests d'intégration contre un vrai MySQL, qui comparent chaque requête au même calcul refait en pandas (98 tests) ; à la version du rendu, `make test` exécute 408 tests.
+Toutes les vérifications passent par un `Makefile`, et les mêmes commandes tournent en local et dans l'intégration continue : un test vert en local l'est aussi en CI. `make smoke` construit la stack depuis zéro, attend les healthchecks, interroge l'application et la base, puis supprime tout (T1 à T5) ; `make test` lance les tests unitaires et les tests d'interface du dashboard sans navigateur (`AppTest`, T6) ; `make test-persistence` couvre T7 et `make test-rebuild` T8. S'y ajoutent les tests d'intégration contre un vrai MySQL, qui comparent chaque requête au même calcul refait en pandas (125 tests) ; à la version du rendu, `make test` exécute 408 tests.
 
 ### 10.2 Preuves T1 à T8
 
@@ -602,11 +602,11 @@ L'application ne parle jamais directement à un modèle : elle passe par la **ga
 | Environnement | Ollama | Secours OpenRouter |
 |---|---|---|
 | Local (correcteur) | Conteneur `ollama`, `qwen2.5:0.5b`, sur CPU | Si une clé est mise dans `.env` |
-| Staging, prod Compose, prod Kubernetes | `qwen2.5:7b`, sur un PC de l'équipe équipé d'une carte graphique | `qwen/qwen-2.5-72b-instruct` |
+| Staging, prod Compose, prod Kubernetes | `qwen2.5:7b`, sur un PC de l'équipe (GPU intégré, Vulkan) | `qwen/qwen-2.5-72b-instruct` |
 
 *Tableau 14 — Modèles par environnement.*
 
-Le serveur n'a pas de carte graphique : un essai sur son processeur donnait environ 27 s par réponse, en chargeant les autres services. Le modèle tourne donc sur un PC équipé d'un GPU, que le serveur joint par un **réseau privé chiffré (tailnet)** ; Ollama n'est exposé qu'à ce réseau, et seul ce port est ouvert au serveur. PC éteint, le mode par défaut bascule sur OpenRouter. En local, le très petit `qwen2.5:0.5b` rend la stack autonome chez le correcteur, sans clé ni carte graphique.
+Le serveur n'a pas de carte graphique : un essai sur son processeur donnait environ 27 s par réponse, en chargeant les autres services. Le modèle tourne donc sur un PC de l'équipe, dont le GPU intégré accélère le calcul, et que le serveur joint par un **réseau privé chiffré (tailnet)** ; Ollama n'est exposé qu'à ce réseau, et seul ce port est ouvert au serveur. PC éteint, le mode par défaut bascule sur OpenRouter. En local, le très petit `qwen2.5:0.5b` rend la stack autonome chez le correcteur, sans clé ni carte graphique.
 
 ### E2.4 Choix du modèle
 
