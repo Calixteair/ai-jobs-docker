@@ -70,7 +70,7 @@ La CI tourne sur [jenkins.calixteair.fr](https://jenkins.calixteair.fr) (connexi
 - **PR des projets de groupe → Calixteair → ai-jobs-docker** : un job par PR (tests seulement, sans aucun accès de déploiement) ;
 - **Projets de groupe → Calixteair → ai-jobs-docker** : les branches `dev` (images + staging), `main` (images) et les tags `vX.Y.Z` signés par Calixteair (prod).
 
-- Étapes : lint (ruff), tests unitaires, tests d'intégration MySQL + T7, scan de secrets (gitleaks). Mêmes commandes qu'en local : `make lint test test-int`.
+- Étapes : lint (ruff), tests unitaires avec couverture du code (échec sous 90 %), tests d'intégration MySQL + T7, smoke tests T1–T5, scan de secrets (gitleaks) ; reconstruction T8 en plus sur `dev`, `main` et les tags. Mêmes commandes qu'en local : `make lint test test-int test-persistence smoke test-rebuild`.
 - Le statut remonte sur la PR (`continuous-integration/jenkins/pr-merge`) : il est **obligatoire** pour merger dans `dev` et `main`. Le lien *Details* ouvre le build (logs, rapports de tests).
 - Relancer un build : bouton **Build Now** sur le job de la branche ou de la PR (membres du groupe uniquement).
 

@@ -109,23 +109,42 @@ Toutes les vérifications passent par un `Makefile`. Le même `make smoke` tourn
 | Commande | Contenu | Tests du sujet |
 |---|---|---|
 | `make lint` | Style du code (ruff) | — |
-| `make test` | Tests unitaires (pytest) | — |
+| `make test` | Tests unitaires (pytest) et tests d'interface du dashboard (`AppTest`) | **T6** |
 | `make test-int` | Tests d'intégration contre un vrai MySQL en conteneur | T5 (requêtes) |
 | `make test-persistence` | Écrit une donnée, `down`, `up`, vérifie qu'elle est revenue dans un **nouveau** conteneur | **T7** |
 | `make smoke` | Construit toute la stack depuis zéro, attend les healthchecks, interroge l'application et la base, puis supprime tout | **T1 à T5** |
+| `make test-rebuild` | Supprime conteneurs, volume et images (`down -v --rmi all`), reconstruit sans cache, vérifie les 1 500 offres et la réponse de l'application | **T8** |
 
-Extrait de preuve du test T7 (`rapport/preuves/T7_persistance.txt`) :
+Chaque test du sujet a sa preuve dans `rapport/preuves/` : la sortie réelle de la commande, avec un en-tête qui dit comment elle a été produite.
+
+| Test | Preuve | Résultat |
+|---|---|---|
+| T1 Construction | `T1_build.txt` | 3 images construites (app 674 Mo, db 818 Mo, gateway 137 Mo) |
+| T2 Démarrage | `T2_demarrage.txt` | volume, réseau et 3 conteneurs créés ; `app` attend que `db` soit saine |
+| T3 État | `T3_etat.txt` | `app`, `db`, `gateway` : `healthy` |
+| T4 Web | `T4_web.txt`, `T4_dashboard.png` | `/_stcore/health` et `/` : 200 ; capture du dashboard |
+| T5 Connexion | `T5_connexion.txt` | MySQL 8.4.13 joint par le nom `db`, 1 500 offres lues ; gateway jointe par `gateway` |
+| T6 Filtres | `T6_filtres.txt`, `T6_filtre_france.png` | Pays = France : 66 offres, mêmes valeurs qu'en SQL direct |
+| T7 Persistance | `T7_persistance.txt` | nouveau conteneur, marqueur retrouvé dans le volume |
+| T8 Reconstruction | `T8_reconstruction.txt` | images, volume et conteneurs supprimés, rebuild sans cache, 1 500 offres réimportées, en 82 s |
+
+Extrait de la preuve T8 (`rapport/preuves/T8_reconstruction.txt`) :
 
 ```
-[T7] Écriture du marqueur t7-1791546403-16101
-[T7] docker compose down (conteneurs supprimés, volume conservé)
-[T7] docker compose up
-[T7] Conteneur avant : 2f9572d7b83b / après : b39df59d006e
-[T7] Marqueur retrouvé : 1
-[T7] OK : nouveau conteneur, données conservées dans le volume
+[T8] 1. Suppression : docker compose down -v --rmi all
+     images supprimées : ai-jobs-gateway:preuve ai-jobs-app:preuve ai-jobs-db:preuve
+[T8] 2. Reconstruction sans cache : docker compose build --no-cache
+     3 images reconstruites en 58 s
+[T8] 3. Démarrage : docker compose up -d --wait
+     stack saine en 23 s
+[T8] 4. Données réimportées depuis le CSV
+     1500 offres dans la table jobs
+[T8] OK : stack reconstruite depuis zéro en 82 s, 1500 offres retrouvées
 ```
 
-[Figure 3 : sortie de `make smoke` (T1 à T5 validés)]
+`--rmi all` et non `--rmi local` : `local` ne supprime que les images sans nom, or celles du projet sont nommées (`ai-jobs-app:local`…) ; elles survivraient et rien ne serait vraiment reconstruit.
+
+[Figure 3 : capture du dashboard, `rapport/preuves/T4_dashboard.png`]
 
 ### 10.2 Intégration continue (Jenkins)
 
@@ -135,13 +154,16 @@ Chaque pull request est testée automatiquement par Jenkins (serveur de l'équip
 |---|---|
 | Lint, tests unitaires | Qualité et logique du code |
 | Tests d'intégration MySQL + T7 | Schéma, import et requêtes sur une vraie base ; persistance |
-| Smoke tests T1 à T5 | La stack complète se construit et fonctionne |
+| Smoke tests T1 à T5 | La stack complète se construit et fonctionne ; sans IA, la gateway répond 503 et le dashboard reste en ligne |
+| Reconstruction T8 | (branches `dev`, `main` et tags) Rebuild sans cache, 1 500 offres réimportées |
+| Test IA (Ollama) | (`dev`, `main` et PR qui touchent l'IA) Une vraie génération par la gateway, voir l'extension 2 |
 | Scan de secrets (gitleaks) | Aucun mot de passe ou clé commité par erreur |
 | Images + scan Trivy | (branches `dev` et `main`) Vulnérabilités connues dans les images |
 | Publication + déploiement | (`dev` et tags) Voir l'extension 1 |
 
 Les builds de PR tournent **sans aucun identifiant** : une PR malveillante ne peut ni publier d'image ni déployer.
 Les conteneurs de test tournent dans un Docker isolé (Docker-in-Docker), avec un nom de projet et des ports propres à chaque exécuteur, pour que deux builds simultanés ne se gênent pas.
+T8 n'est pas lancé sur les PR : sans cache, il retélécharge tous les paquets Python et ajoute environ 1 min 30 au build (82 à 109 s mesurés en local), alors que les smoke tests vérifient déjà la construction (T1) à chaque PR. Il tourne là où l'on livre (`dev`, `main`, tags), avec des images au tag propre à l'exécuteur (`IMAGE_TAG`) : `--rmi all` ne peut pas supprimer celles d'un autre build.
 
 [Figure 4 : vue du pipeline dans Jenkins]
 
@@ -191,7 +213,7 @@ L'application ne parle jamais directement à un modèle. Elle envoie ses requêt
 | `openrouter` | OpenRouter directement |
 
 Raisons :
-- **Le dashboard ne dépend pas de l'IA** : sans modèle disponible, la gateway reste saine et répond 503, et le reste du dashboard fonctionne normalement (l'assistant dans l'interface est en cours de développement, issues #76 et #77).
+- **Le dashboard ne dépend pas de l'IA** : sans modèle disponible, la gateway reste saine et répond 503, et le reste du dashboard fonctionne normalement (l'assistant de l'interface affiche alors un message ; partie app, §9.7).
 - **La clé OpenRouter reste dans la gateway** : l'application ne la voit jamais. La gateway ne relaie qu'une liste fermée de champs et plafonne la longueur des réponses : la clé ne peut pas servir à interroger un autre modèle ou à générer des réponses sans limite.
 - **Le modèle est un réglage d'environnement** : passer d'un modèle à un autre ne demande aucune modification de l'application.
 
@@ -213,7 +235,32 @@ Le premier modèle déployé était `qwen2.5-coder:7b`, une variante entraînée
 | `qwen2.5-coder:7b` | 20,9 s | réponse longue, une interprétation incohérente sur les salaires |
 | `qwen2.5:7b` (instruct) | **16,6 s** | comparaison juste et lisible |
 
-`qwen2.5:7b` a été retenu : plus rapide, plus juste sur du texte, et de la même famille que le modèle de secours sur OpenRouter (`qwen/qwen-2.5-7b-instruct`), donc des réponses homogènes quel que soit le chemin.
+`qwen2.5:7b` a été retenu : plus rapide, plus juste sur du texte, et de la même famille que le modèle de secours sur OpenRouter, donc des réponses homogènes quel que soit le chemin. Le secours visait d'abord `qwen/qwen-2.5-7b-instruct` ; OpenRouter a cessé de le servir en décembre 2026 (erreur 404 relevée sur le staging), il est remplacé par `qwen/qwen-2.5-72b-instruct`, même famille en plus grand, pour un coût négligeable sous la limite `OPENROUTER_RPM`.
+
+### E2.4 Tests de l'intégration IA
+
+Trois niveaux, du plus rapide au plus réaliste :
+
+| Test | Commande | Ce qui est vérifié | Quand en CI |
+|---|---|---|---|
+| Unitaires (backends simulés) | `make test` | Les trois modes, la bascule `auto` d'Ollama vers OpenRouter (Ollama éteint, modèle absent, erreur ou coupure pendant la requête), les 503 sans backend, la liste blanche des champs, le plafond `max_tokens`, le cache de la sonde | chaque build |
+| IA indisponible | `make smoke` | Stack sans Ollama ni clé : la gateway reste `healthy`, répond 503 en modes `ollama` et `auto`, le dashboard répond toujours 200 | chaque build |
+| IA de bout en bout | `make test-ia` | Gateway + conteneur Ollama (`qwen2.5:0.5b`), sans clé : Ollama vu disponible, puis une génération en mode `ollama` qui répond 200 avec l'en-tête `X-LLM-Backend: ollama` | `dev`, `main`, PR qui touchent l'IA |
+
+Durées mesurées de `make test-ia` (processeur seul) :
+
+| Situation | Jenkins | Poste local |
+|---|---|---|
+| Tout premier lancement (image `ollama/ollama` de 5 Go + modèle) | 2 min 21 s | ~16 min (connexion plus lente) |
+| Image présente, modèle à télécharger (~400 Mo) | — | 35 s |
+| Modèle en cache | **36 s** | 22 s (dont 2 à 3 s de génération) |
+
+Sur un build de PR qui le lance, le pipeline passe ainsi d'environ 2 min 15 s à 2 min 50 s pour l'ensemble des tests (modèle en cache). L'étape « IA indisponible » ajoutée au smoke dure moins d'une seconde.
+
+Choix :
+- **Cache du modèle** : le modèle est gardé dans le volume Docker du test (`ai-jobs-ia-<exécuteur>_ollama_models`), que le test ne supprime pas. Dans Jenkins, ce volume reste dans le démon Docker isolé d'un build à l'autre : seul le premier build de chaque exécuteur télécharge l'image et le modèle. Un volume par exécuteur évite que deux builds simultanés écrivent le même modèle.
+- **Pas à chaque PR** : le premier lancement peut durer plusieurs minutes, et il dépend de deux téléchargements externes (Docker Hub, registre d'Ollama). Le test réel tourne sur `dev` et `main` (avant le staging), et sur les PR qui modifient ce dont il dépend ; les autres PR gardent les tests unitaires et le test « IA indisponible », qui ne coûte qu'une seconde dans le smoke.
+- **Aucun port publié, aucune clé** : le test ne lance que la gateway et Ollama, et interroge la gateway depuis son propre conteneur. Deux builds ne se disputent aucun port, et aucune requête ne part vers OpenRouter.
 
 ---
 
@@ -234,14 +281,17 @@ Le sujet propose Minikube ou Kind. **Kind** a été retenu : un nœud Kubernetes
 | 5. Base | Deployment `mysql` (stratégie `Recreate`), PVC `mysql-data` (2 Gi), Service interne `mysql`, ConfigMap et Secret |
 | 6. Streamlit | Deployment `app` (2 répliques), paramètres de connexion depuis le ConfigMap et le Secret |
 | 7. Service Web | Service `NodePort` 30851, adapté à un cluster local sans load balancer |
-| 8. Import | Méthode réutilisée telle quelle : l'image `db` contient le CSV nettoyé et les scripts, une base vide se remplit à son premier démarrage (même logique que Compose) |
-| 9. Tests | Pods `Running`, connexion app → base par le nom DNS `mysql`, dashboard accessible |
-| 10. Résilience | Pod applicatif supprimé → recréé automatiquement par le Deployment |
-| 11. Persistance | Pod de base supprimé → nouveau pod, données intactes (elles sont sur le PVC) |
+| 8. Import | Job `mysql-import` (`import-job.yaml`) : il tourne dans l'image `db` et rejoue **la même logique d'import** que la base (mêmes scripts, mêmes CSV), contre le Service `mysql`. Idempotent : il ne fait rien sur une base complète et réimporte une base vidée. Terminé en `Completed` |
+| 9. Tests | 4 pods `Running` + le Job `Completed`, connexion app → base par le nom DNS `mysql`, dashboard accessible avec ses 1 500 offres |
+| 10. Résilience | Les deux pods applicatifs supprimés tour à tour → recréés par le Deployment en 11-12 s, dashboard sans aucune coupure |
+| 11. Persistance | Pod de base supprimé → nouveau pod en 6 s sur le même PVC, données intactes (marqueur retrouvé) |
 
-[Figure 6 : `kubectl get pods,svc,pvc -n ai-jobs`]
-[Figure 7 : suppression d'un pod `app` et sa recréation]
-[Figure 8 : données présentes après recréation du pod `mysql`]
+Les étapes 8 à 11 sont rejouables d'une commande : `make k8s-test` (`scripts/k8s-resilience.sh`). Sorties réelles : `rapport/preuves/K8s_deploiement.txt`, `K8s_import_job.txt`, `K8s_resilience_app.txt`, `K8s_persistance_mysql.txt`.
+
+[Figure 6 : `kubectl get pods,svc,pvc -n ai-jobs` (K8s_deploiement.txt)]
+[Figure 7 : suppression d'un pod `app` et sa recréation (K8s_resilience_app.txt)]
+[Figure 8 : données présentes après recréation du pod `mysql` (K8s_persistance_mysql.txt)]
+[Figure 9 bis : dashboard servi par le cluster, http://localhost:30851 (K8s_dashboard.png)]
 
 ### B.3 Correspondance Compose → Kubernetes
 
@@ -252,7 +302,8 @@ Le sujet propose Minikube ou Kind. **Kind** a été retenu : un nœud Kubernetes
 | service `app` + port 8501 | Deployment `app` (2 répliques) + Service NodePort |
 | service `gateway` | Deployment `gateway` + Service `gateway` |
 | healthcheck | `startupProbe` (laisse le temps à l'import), `readinessProbe`, `livenessProbe` |
-| réseau interne | NetworkPolicy : seuls les pods `app` peuvent joindre la base et la gateway |
+| réseau interne | NetworkPolicy : seuls les pods `app` joignent la gateway ; la base n'accepte que `app` et le Job d'import |
+| import au premier démarrage | Job `mysql-import` (même image que la base), rejoué à chaque déploiement |
 
 ### B.4 Choix expliqués
 
@@ -260,24 +311,31 @@ Le sujet propose Minikube ou Kind. **Kind** a été retenu : un nœud Kubernetes
 - **`startupProbe`** : l'import initial prend du temps. Sans elle, la sonde de vie tuerait MySQL en plein import, en boucle.
 - **Deux répliques de l'application** : la suppression d'un pod (test de résilience) ne coupe pas le service.
 - **Sécurité des pods** : utilisateur non root, système de fichiers en lecture seule (avec de petits dossiers temporaires en mémoire), aucune capacité Linux, aucun jeton d'API Kubernetes monté. Un pod compromis ne peut ni modifier son image ni piloter le cluster.
+- **Job d'import sans copie de la logique** : le Job utilise l'image de la base et appelle le même script de synchronisation que celle-ci (`schema-sync.sh`), simplement dirigé vers le Service `mysql` au lieu du serveur local. Il ne peut donc pas diverger de l'import de Compose. Il passe par le Service, qui n'envoie le trafic qu'à un pod MySQL prêt, c'est-à-dire après l'import que la base fait elle-même au premier démarrage : jamais deux imports en même temps. Il compare ensuite le nombre de lignes de chaque table à celui des CSV : base complète, il ne fait rien (aucun doublon) ; base vidée ou abîmée, il réimporte.
+- **Cycle de vie du Job** : un Job terminé ne se relance pas et son modèle est figé (une nouvelle image ferait échouer l'apply). `make k8s-up` et le script de déploiement du serveur le suppriment donc avant d'appliquer les manifests : chaque déploiement le rejoue, puis attend qu'il soit `Completed` (un import en échec fait échouer le déploiement). `make k8s-import` le relance seul.
+- **Job durci comme les autres pods** : utilisateur sans droit (uid 10001, seulement dans le groupe `mysql` pour lire les CSV), racine en lecture seule, aucune capacité, pas de jeton d'API, ressources bornées, 3 tentatives et 15 min au plus.
+- **Arrêt propre des pods applicatifs** : à la suppression d'un pod, Kubernetes envoie l'arrêt en même temps qu'il retire le pod du Service ; pendant une à deux secondes, des requêtes y arrivaient encore et échouaient (8 sur 122 lors du premier test). Un délai de 5 s avant l'arrêt (`preStop`) supprime cette coupure.
 - **`enableServiceLinks: false`** : Kubernetes injecte par défaut des variables pour chaque Service ; avec un Service nommé `mysql`, il créait `MYSQL_PORT=tcp://…`, que l'image MySQL interprète à tort.
 
 ### B.5 Résultats des tests
 
 | Test | Résultat |
 |---|---|
-| 4 pods `Running` (2 `app`, `gateway`, `mysql`) | OK |
-| L'app joint `mysql` par son nom DNS et lit les données | OK |
+| 4 pods `Running` (2 `app`, `gateway`, `mysql`) et Job `mysql-import` `Completed` | OK (25 s depuis un cluster vide) |
+| L'app joint `mysql` par son nom DNS et lit les données | OK : 1 500 offres, dashboard affiché |
+| Job relancé sur une base complète | rien réimporté, toujours 1 500 / 93 / 9 428 lignes (aucun doublon) |
+| Job relancé après suppression des liaisons et de 500 offres | base réimportée : 1 500 / 93 / 9 428 |
+| Pod de test avec le label du Job / sans label autorisé vers MySQL | joignable / **bloqué** par la NetworkPolicy |
 | La base essaie de joindre la gateway | **bloqué** par la NetworkPolicy, comme prévu |
-| Suppression d'un pod `app` | recréé automatiquement, service continu grâce à la seconde réplique |
-| Suppression du pod `mysql` | nouveau pod, données intactes |
+| Suppression des deux pods `app` tour à tour | recréés en 11-12 s ; 123 requêtes sur 123 réussies pendant l'opération |
+| Suppression du pod `mysql` | nouveau pod en 6 s, même PVC, marqueur retrouvé, rien réimporté |
 | Suppression du cluster entier puis redéploiement (prod du serveur) | données intactes : le volume est un dossier du serveur, hors du cluster |
 
 ### B.6 Une seconde production sur Kubernetes
 
 Les mêmes manifests tournent aussi sur le serveur (`ai-jobs-k8s.calixteair.fr`), à côté de la prod Compose. Kind y a été préféré à une installation Kubernetes classique (k3s) : celle-ci aurait modifié le pare-feu du serveur et pris les ports 80/443 déjà utilisés. Avec Kind, tout Kubernetes reste dans un conteneur ; le reverse proxy existant envoie simplement le trafic vers le port 30851 de ce conteneur.
 
-Un dossier `deploy/k8s/` adapte les manifests au serveur sans les dupliquer (kustomize) : vrais secrets lus dans le gestionnaire de secrets au lieu des valeurs pédagogiques, volume à chemin fixe inclus dans les sauvegardes du serveur, modèle Ollama du réseau privé. Le script `deploy.sh` crée le cluster s'il n'existe pas, charge les images, applique les manifests et relance les pods dont la configuration a changé.
+Un dossier `deploy/k8s/` adapte les manifests au serveur sans les dupliquer (kustomize) : vrais secrets lus dans le gestionnaire de secrets au lieu des valeurs pédagogiques, volume à chemin fixe inclus dans les sauvegardes du serveur, modèle Ollama du réseau privé. Le script `deploy.sh` crée le cluster s'il n'existe pas, charge les images, applique les manifests, relance les pods dont la configuration a changé et attend la fin du Job d'import.
 
 [Figure 9 : `ai-jobs-k8s.calixteair.fr` ouvert dans le navigateur]
 
@@ -293,6 +351,7 @@ Un dossier `deploy/k8s/` adapte les manifests au serveur sans les dupliquer (kus
 | Deux builds de CI simultanés se marchaient dessus | Même nom de projet Compose et mêmes ports | Nom de projet et ports dérivés du numéro d'exécuteur Jenkins |
 | Dashboard bloqué sur « Please wait… » en ligne | Streamlit utilise des WebSockets, non relayés par défaut par le reverse proxy | Activation du support WebSocket sur le proxy |
 | MySQL mal démarré sous Kubernetes | Variable `MYSQL_PORT=tcp://…` injectée par Kubernetes pour le Service `mysql` | `enableServiceLinks: false` |
+| Requêtes en échec à la suppression d'un pod `app` | Le pod s'arrêtait avant que Kubernetes ait fini de le retirer du Service | Délai de 5 s avant l'arrêt (`preStop`) |
 | Base incomplète après le premier `make k8s-up` | Les pods étaient relancés pendant l'import initial | Relance seulement si le déploiement existait déjà |
 | Kind ne pouvait pas créer son réseau sur le serveur | Toutes les plages d'adresses automatiques de Docker étaient déjà prises | Réseau créé par le script avec une plage fixe libre |
 | MySQL tué à l'arrêt du serveur (code 137) | `docker stop` n'attend que 10 secondes, le nœud en demande environ 90 | Délai d'arrêt porté à 120 secondes |
@@ -304,7 +363,6 @@ Un dossier `deploy/k8s/` adapte les manifests au serveur sans les dupliquer (kus
 ## 12. Conclusion (partie devops) — pistes d'amélioration
 
 - Automatiser le test T6 (filtres) et la reconstruction T8 dans la CI (issue #45).
-- Job Kubernetes dédié à l'import (`import-job.yaml`, issue #51), pour séparer l'import du démarrage de la base.
 - Déployer la prod Kubernetes automatiquement au même moment que la prod Compose, au lieu du `deploy.sh` manuel.
 - Alléger l'image de l'application (674 Mo, surtout pandas et plotly).
 
@@ -325,6 +383,8 @@ make test-persistence        # T7
 
 # Kubernetes
 make k8s-up
+make k8s-test                # étapes 8 à 11 (Job d'import, résilience, persistance)
+make k8s-import              # relance le Job d'import
 kubectl get nodes
 kubectl get pods,services,pvc -n ai-jobs
 kubectl describe pod <pod> -n ai-jobs

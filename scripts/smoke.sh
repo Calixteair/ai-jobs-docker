@@ -1,19 +1,24 @@
 #!/usr/bin/env bash
 # Smoke tests T1 à T5 (sujet §12) sur la stack complète, depuis zéro.
 #   T1 build des images · T2 démarrage · T3 état (healthchecks) · T4 accès web · T5 connexion app → base et gateway
+#   puis, sans le profil « ia » : IA indisponible (gateway saine, 503, dashboard toujours en ligne)
 #
 # Variables : SMOKE_HOST (défaut localhost ; « docker » en CI Jenkins, où les
 # conteneurs tournent dans dind), APP_PORT (défaut 8501), KEEP_STACK=1 pour ne
 # pas supprimer la stack à la fin, SMOKE_PROFILES=ia pour inclure Ollama.
-# COMPOSE_PROJECT_NAME isole deux exécutions.
+# COMPOSE_PROJECT_NAME isole deux exécutions (défaut : ai-jobs-smoke).
 set -euo pipefail
 
 HOST=${SMOKE_HOST:-localhost}
 PORT=${APP_PORT:-8501}
 EXPECTED_JOBS=1500
 COMPOSE=(docker compose)
+# Projet à part par défaut : le down -v final ne doit jamais supprimer la base de la stack « ai-jobs »
+export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-ai-jobs-smoke}"
 # Profil « ia » exclu par défaut, même si .env l'active : pas de téléchargement de 5 Go
 export COMPOSE_PROFILES="${SMOKE_PROFILES:-}"
+# Aucune clé OpenRouter, même si .env en contient une : le smoke ne fait aucun appel externe
+export OPENROUTER_API_KEY=
 
 step() { echo "[$1] $2"; }
 fail() { echo "[$1] ÉCHEC : $2" >&2; "${COMPOSE[@]}" logs --tail=50 >&2 || true; exit 1; }
@@ -76,5 +81,28 @@ import os, urllib.request
 print(urllib.request.urlopen(os.environ["LLM_GATEWAY_URL"] + "/v1/backends", timeout=5).read().decode())
 ') || fail T5 "gateway injoignable depuis l'app"
 echo "     gateway : $backends"
+
+if [[ -z "$COMPOSE_PROFILES" ]]; then
+  step IA "IA indisponible : ni Ollama ni clé OpenRouter"
+  # Les deux modes qui pourraient joindre un backend : ollama (seul) et auto (Ollama puis OpenRouter)
+  # shellcheck disable=SC2016
+  codes=$("${COMPOSE[@]}" exec -T app python -c '
+import json, os, urllib.error, urllib.request
+for mode in ("ollama", "auto"):
+    body = json.dumps({"model": mode, "messages": [{"role": "user", "content": "test"}]}).encode()
+    req = urllib.request.Request(os.environ["LLM_GATEWAY_URL"] + "/v1/chat/completions", data=body,
+                                 headers={"Content-Type": "application/json"})
+    try:
+        print(urllib.request.urlopen(req, timeout=10).status, end=" ")
+    except urllib.error.HTTPError as exc:
+        print(exc.code, end=" ")
+') || fail IA "gateway injoignable depuis l'app"
+  [[ "$codes" == "503 503 " ]] || fail IA "modes ollama et auto : « $codes », 503 attendu"
+  state=$("${COMPOSE[@]}" ps --format '{{.Health}}' gateway)
+  [[ "$state" == "healthy" ]] || fail IA "gateway « $state » après les 503"
+  code=$(curl -s -o /dev/null -w '%{http_code}' "http://$HOST:$PORT/")
+  [[ "$code" == 200 ]] || fail IA "dashboard : $code"
+  echo "     modes ollama et auto : 503, gateway healthy, dashboard : 200"
+fi
 
 echo "[OK] T1 à T5 validés"

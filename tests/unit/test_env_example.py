@@ -11,10 +11,13 @@ REQUIRED = {
     "DB_HOST",
     "DB_PORT",
     "APP_PORT",
+    "AI_ENABLED",
+    "LLM_MODE",
     "OLLAMA_URL",
     "OLLAMA_MODEL",
     "OPENROUTER_API_KEY",
     "OPENROUTER_MODEL",
+    "OPENROUTER_RPM",
 }
 
 

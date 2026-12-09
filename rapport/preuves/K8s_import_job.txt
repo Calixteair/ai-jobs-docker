@@ -1,0 +1,57 @@
+# Bonus Kubernetes — étape 8 : Job d'import (2026-12-08)
+# Cluster Kind local « ai-jobs », script rejouable scripts/k8s-resilience.sh (make k8s-test).
+# Le Job (k8s/import-job.yaml) tourne dans l'image de la base et rejoue sa logique d'import
+# (database/bin/import.sh → schema-sync.sh) contre le Service « mysql ».
+# 1. rejeu sur une base complète : rien n'est réimporté, toujours 1 500 offres (pas de doublon) ;
+# 2. rejeu après suppression des liaisons et de 500 offres : la base est réimportée ;
+# 3. NetworkPolicy : un pod portant le label du Job joint MySQL, un pod sans label autorisé non.
+
+$ scripts/k8s-resilience.sh import
+[K8s] === Étape 8 : Job d'import
+[K8s] volumes en base : 1500/93/9428 (attendu 1500/93/9428)
+[K8s] --- rejeu sur une base complète
+job.batch "mysql-import" deleted from ai-jobs namespace
+job.batch/mysql-import created
+job.batch/mysql-import condition met
+NAME           STATUS     COMPLETIONS   DURATION   AGE
+mysql-import   Complete   1/1           4s         4s
+[import] serveur mysql, base ai_jobs
+mysqld is alive
+[schema-sync] schéma à jour (3962b8bee248), rien à rejouer
+[import] contrôle des volumes
+[import]   jobs : 1500 ligne(s) en base, 1500 dans le CSV
+[import]   skills : 93 ligne(s) en base, 93 dans le CSV
+[import]   job_skills : 9428 ligne(s) en base, 9428 dans le CSV
+[import] base complète, rien à importer
+[K8s] volumes après le rejeu : 1500/93/9428
+[K8s] --- rejeu sur une base vidée (liaisons supprimées, 500 offres supprimées)
+[K8s] volumes avant le Job : 1000/93/0
+job.batch "mysql-import" deleted from ai-jobs namespace
+job.batch/mysql-import created
+job.batch/mysql-import condition met
+NAME           STATUS     COMPLETIONS   DURATION   AGE
+mysql-import   Complete   1/1           6s         6s
+[import] serveur mysql, base ai_jobs
+mysqld is alive
+[schema-sync] schéma à jour (3962b8bee248), rien à rejouer
+[import] contrôle des volumes
+[import]   jobs : 1000 ligne(s) en base, 1500 dans le CSV
+[import]   skills : 93 ligne(s) en base, 93 dans le CSV
+[import]   job_skills : 0 ligne(s) en base, 9428 dans le CSV
+[import] base incomplète : import rejoué
+mysqld is alive
+[schema-sync] empreinte 3962b8bee248 → 3962b8bee248 (rejeu forcé) : 3 script(s) rejoué(s)
+[schema-sync]   01_schema.sql
+[schema-sync]   02_import.sql
+[schema-sync]   03_empreinte_donnees.sql
+[import]   jobs : 1500 ligne(s) en base, 1500 dans le CSV
+[import]   skills : 93 ligne(s) en base, 93 dans le CSV
+[import]   job_skills : 9428 ligne(s) en base, 9428 dans le CSV
+[import] import terminé
+[K8s] volumes après le Job : 1500/93/9428
+[K8s] offres lues par l'app : 1500
+[K8s] --- NetworkPolicy mysql-depuis-app-seulement
+[K8s] pod de test avec le label du Job (mysql-import) : mysql:3306 joignable
+[K8s] pod de test sans label autorisé (intrus)        : mysql:3306 injoignable (connexion bloquée)
+[K8s] OK : Job idempotent (aucun doublon), base vidée réimportée
+# code de sortie : 0

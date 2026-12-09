@@ -69,6 +69,8 @@ USER mysql
 COPY --chmod=755 database/bin/entrypoint.sh /usr/local/bin/ai-jobs-entrypoint.sh
 COPY --chmod=755 database/bin/schema-sync.sh /usr/local/bin/schema-sync.sh
 COPY --chmod=755 database/bin/healthcheck.sh /usr/local/bin/db-healthcheck
+# Job d'import Kubernetes (k8s/import-job.yaml) : rejoue schema-sync.sh contre le Service MySQL
+COPY --chmod=755 database/bin/import.sh /usr/local/bin/ai-jobs-import
 HEALTHCHECK --interval=5s --timeout=5s --start-period=30s --retries=20 CMD ["db-healthcheck"]
 ENTRYPOINT ["ai-jobs-entrypoint.sh"]
 CMD ["mysqld"]

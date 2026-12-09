@@ -7,3 +7,5 @@ SQLAlchemy==2.1.6
 PyMySQL==1.2.3
 # Requis par PyMySQL pour l'authentification caching_sha2_password de MySQL 8
 cryptography==50.0.2
+# Client HTTP de l'assistant IA (app/llm.py → gateway), même version que la gateway
+httpx==0.28.1

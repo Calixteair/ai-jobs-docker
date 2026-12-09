@@ -8,7 +8,7 @@
 ## 1. Vue d'ensemble
 
 ```
-Jenkins (jenkins.calixteair.fr)                       VPS calixteair.fr (SSH :5485)
+Jenkins (jenkins.calixteair.fr)                       VPS calixteair.fr (SSH)
 ───────────────────────────────                       ─────────────────────────────
 merge signé dans dev ─► tests ─► Harbor :app-sha-*, :db-sha-* ─► ssh ci-ai-jobs-staging ─► stack-sync ai-jobs-staging <commit>
 push main ─► tests ─► Harbor :app-latest, :db-latest      (pas de déploiement)
@@ -88,7 +88,7 @@ Navigateur ─► Xray :443 ─► NPM ─(réseau nginx-reverse-proxy)─► ai
 | | |
 |---|---|
 | Dossier | `projects/ai-jobs-k8s/` : copie de `k8s/` et `deploy/k8s/` |
-| Déploiement | `deploy/k8s/deploy.sh vX.Y.Z` ou `sha-<commit>` (root, à la main) : crée le cluster s'il manque, `docker pull` puis `kind load` des images Harbor (aucun identifiant de registre dans le cluster), Secrets depuis `/run/ai-jobs/.env` (bao-agent de la prod), `kubectl apply -k` |
+| Déploiement | `deploy/k8s/deploy.sh vX.Y.Z` ou `sha-<commit>` (root, à la main) : crée le cluster s'il manque, `docker pull` puis `kind load` des images Harbor (aucun identifiant de registre dans le cluster), Secrets depuis `/run/ai-jobs/.env` (bao-agent de la prod), `kubectl apply -k`, puis Job d'import `mysql-import` supprimé, recréé et attendu (`Completed`, sinon échec du déploiement). Le Job a besoin de `ai-jobs-import` dans l'image `db` : versions construites après le merge de l’issue #51 seulement |
 | Overlay | `deploy/k8s/kustomization.yaml` : sans les Secrets pédagogiques, PV `mysql-data-vps` à chemin fixe |
 | Secrets | ceux de la prod Compose (`secret/ai-jobs/prod/*`) ; la base est une autre instance, avec les mêmes identifiants |
 | Réseau du nœud | `ai-jobs-k8s` (`172.16.10.0/24`) créé par `deploy.sh` : les plages automatiques de Docker sont épuisées sur le VPS |

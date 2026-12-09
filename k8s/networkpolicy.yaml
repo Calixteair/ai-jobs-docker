@@ -18,7 +18,9 @@ spec:
       ports:
         - port: http
 ---
-# Même logique pour la base : seuls l'app (et plus tard le Job d'import) la joignent.
+# Même logique pour la base : seuls l'app et le Job d'import (import-job.yaml) la joignent, sur le
+# port MySQL. Les deux sélecteurs sont des éléments séparés de « from » : l'un OU l'autre. Nom gardé :
+# kubectl apply ne supprime rien, une règle renommée laisserait l'ancienne sur les clusters existants.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -34,5 +36,8 @@ spec:
         - podSelector:
             matchLabels:
               app.kubernetes.io/name: app
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: mysql-import
       ports:
         - port: mysql

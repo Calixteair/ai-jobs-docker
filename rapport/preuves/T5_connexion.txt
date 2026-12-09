@@ -1,0 +1,18 @@
+# Test T5 — connexion de l'application à la base et à la gateway (2026-12-08 12:06)
+# Sortie de `make smoke` (scripts/smoke.sh), étape T5. Même exécution que T1 à T4 (dev 3a08a34,
+# IMAGE_TAG=preuve). Le contrôle tourne DANS le conteneur app (docker compose exec app python) :
+#   - base : pymysql avec DB_HOST=db (nom du service Compose), SELECT VERSION() puis COUNT(*) sur jobs ;
+#   - gateway : GET $LLM_GATEWAY_URL/v1/backends, avec LLM_GATEWAY_URL=http://gateway:8000.
+# Profil « ia » exclu (sans Ollama) : on vérifie le chemin app → gateway, pas le modèle.
+
+[T5] Connexion de l'application à la base (par le nom de service)
+     MySQL 8.4.13 joint par le nom de service db
+     1500 offres en base
+[T5] Connexion de l'application à la gateway LLM (par le nom de service)
+     gateway : {"modes":["auto","ollama","openrouter"],"ollama":{"available":false,"model":"qwen2.5:0.5b"},"openrouter":{"configured":false,"model":"qwen/qwen-2.5-7b-instruct"}}
+[OK] T1 à T5 validés
+
+# OK : l'application joint MySQL par le DNS interne du réseau backend (jamais d'IP) et y lit les
+# 1 500 offres importées ; elle joint aussi la gateway par son nom de service. Ollama est
+# « available: false » car le profil « ia » n'était pas lancé ; OpenRouter n'a pas de clé (normal en local).
+# La même connexion est visible dans l'interface : encadré « Base connectée — MySQL 8.4.13 » de T4_dashboard.png.

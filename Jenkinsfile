@@ -35,6 +35,10 @@ pipeline {
     timestamps()
   }
 
+  parameters {
+    booleanParam(name: 'TEST_IA', defaultValue: false, description: 'Lancer le test IA (Ollama) sur ce build')
+  }
+
   environment {
     REGISTRY = 'registry.calixteair.fr/ai-jobs'
   }
@@ -60,7 +64,11 @@ pipeline {
             sh 'make test'
           }
           post {
-            always { junit 'report.xml' }
+            always {
+              junit 'report.xml'
+              // Couverture : pourcentage dans le log, rapport détaillé gardé avec le build
+              archiveArtifacts artifacts: 'coverage.xml', allowEmptyArchive: true
+            }
           }
         }
 
@@ -94,6 +102,39 @@ pipeline {
               export COMPOSE_PROJECT_NAME="ai-jobs-smoke-$EXECUTOR_NUMBER"
               cp .env.example .env
               make smoke
+            '''
+          }
+        }
+
+        stage('Reconstruction T8') {
+          // Rebuild complet sans cache : plusieurs minutes et tous les paquets retéléchargés.
+          // Les PR ont déjà T1 (build) dans les smoke tests ; T8 tourne là où l'on livre.
+          when { expression { livraison() } }
+          steps {
+            // Tag d'images propre à l'exécuteur : --rmi all ne supprime que les images de ce test
+            sh '''
+              export SMOKE_HOST=docker
+              export APP_PORT=$((8601 + EXECUTOR_NUMBER))
+              export COMPOSE_PROJECT_NAME="ai-jobs-t8-$EXECUTOR_NUMBER"
+              export IMAGE_TAG="t8-$EXECUTOR_NUMBER"
+              cp .env.example .env
+              make test-rebuild
+            '''
+          }
+        }
+
+        stage('Test IA (Ollama)') {
+          // Génération réelle par la gateway (qwen2.5:0.5b sur CPU). Pas à chaque PR (voir testIa()) :
+          // le test « IA indisponible », lui, tourne à chaque build dans le smoke.
+          when { expression { testIa() } }
+          options { timeout(time: 20, unit: 'MINUTES') }
+          steps {
+            // Le volume <projet>_ollama_models reste dans dind entre deux builds : le modèle n'est
+            // téléchargé qu'au premier build de chaque exécuteur (cache).
+            sh '''
+              export COMPOSE_PROJECT_NAME="ai-jobs-ia-$EXECUTOR_NUMBER"
+              cp .env.example .env
+              make test-ia
             '''
           }
         }
@@ -138,6 +179,12 @@ pipeline {
       }
     }
   }
+}
+
+// Test IA : dev, main, case TEST_IA cochée, ou PR qui modifie un fichier dont il dépend
+boolean testIa() {
+  List iaPaths = ['gateway/**', 'compose.yaml', 'scripts/test_ia.sh', 'Makefile', 'Jenkinsfile']
+  return params.TEST_IA || env.BRANCH_NAME in ['dev', 'main'] || (env.CHANGE_ID && touches(changedFiles(), iaPaths))
 }
 
 // dev, main et les tags vX.Y.Z publient ; les autres branches s'arrêtent aux tests

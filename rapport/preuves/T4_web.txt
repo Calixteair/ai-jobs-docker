@@ -1,0 +1,27 @@
+# Test T4 — accès web (2026-12-08 12:06)
+# 1. Sortie de `make smoke` (scripts/smoke.sh), étape T4 : curl sur /_stcore/health puis sur la page
+#    d'accueil, échec si le code HTTP n'est pas 200. Même exécution que T1 à T3 (dev 3a08a34,
+#    IMAGE_TAG=preuve, profil « ia » exclu).
+# 2. Requêtes faites à la main sur la stack gardée (KEEP_STACK=1 make smoke, 12:07:09).
+# 3. Capture du dashboard : T4_dashboard.png (Chrome sans interface, Playwright, 1440×900).
+
+[T4] Accès web sur http://localhost:8501
+     /_stcore/health et / : 200
+
+$ curl -si http://localhost:8501/_stcore/health
+HTTP/1.1 200 OK
+date: Tue, 08 Dec 2026 11:07:09 GMT
+server: uvicorn
+content-length: 2
+content-type: text/plain; charset=utf-8
+cache-control: no-cache
+set-cookie: _streamlit_xsrf=<jeton masqué>; Path=/; SameSite=Lax
+
+ok
+
+$ curl -s http://localhost:8501/ | grep -o '<title>.*</title>'
+<title>Streamlit</title>
+
+# OK : Streamlit répond sur le seul port publié de la stack (8501). La page d'accueil (200) est la
+# coquille HTML de Streamlit ; le contenu est rendu ensuite par le navigateur (voir la capture :
+# « Base connectée — MySQL 8.4.13 », 1 500 offres, salaire moyen 194 892 $, médian 180 000 $).

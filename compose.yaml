@@ -4,7 +4,8 @@ name: ai-jobs
 services:
   app:
     build: .
-    image: ai-jobs-app:local
+    # IMAGE_TAG (défaut local) : un test qui supprime ses images (T8) n'efface pas celles des autres
+    image: ai-jobs-app:${IMAGE_TAG:-local}
     environment:
       # "db" = nom du service : résolu par le DNS interne du réseau backend, jamais d'IP
       DB_HOST: ${DB_HOST:-db}
@@ -14,6 +15,9 @@ services:
       DB_PASSWORD: ${MYSQL_PASSWORD:?Variable manquante, voir .env.example}
       # L'app ne parle qu'à la gateway, qui choisit le modèle (modes auto / ollama / openrouter)
       LLM_GATEWAY_URL: http://gateway:8000
+      # Assistant IA du dashboard (app/llm.py) : false = aucune requête à la gateway
+      AI_ENABLED: ${AI_ENABLED:-true}
+      LLM_MODE: ${LLM_MODE:-auto}
     ports:
       # Seul port publié de la stack
       - "${APP_PORT:-8501}:8501"
@@ -29,7 +33,7 @@ services:
     build:
       context: .
       dockerfile: database/Dockerfile
-    image: ai-jobs-db:local
+    image: ai-jobs-db:${IMAGE_TAG:-local}
     environment:
       MYSQL_DATABASE: ${MYSQL_DATABASE:?Variable manquante, voir .env.example}
       MYSQL_USER: ${MYSQL_USER:?Variable manquante, voir .env.example}
@@ -56,13 +60,15 @@ services:
     build:
       context: .
       dockerfile: gateway/Dockerfile
-    image: ai-jobs-gateway:local
+    image: ai-jobs-gateway:${IMAGE_TAG:-local}
     environment:
       # Vide = valeur par défaut de gateway/gateway.py (Settings)
       OLLAMA_URL: ${OLLAMA_URL:-}
       OLLAMA_MODEL: ${OLLAMA_MODEL:-}
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
       OPENROUTER_MODEL: ${OPENROUTER_MODEL:-}
+      # Requêtes OpenRouter par minute, tous utilisateurs confondus (vide = 10, 0 = illimité)
+      OPENROUTER_RPM: ${OPENROUTER_RPM:-}
     networks:
       - backend
     restart: unless-stopped

@@ -4,12 +4,16 @@ La base est remplacée par une petite table jobs SQLite en mémoire : les requê
 queries.py s'y exécutent réellement, les KPI affichés se vérifient donc à la main.
 """
 
+import json
 import logging
 import re
 from pathlib import Path
 
 import analyses
+import assistant
 import db
+import httpx
+import llm
 import pytest
 import queries
 import streamlit as st
@@ -165,6 +169,14 @@ def statements(engine):
             seen.append(statement)
 
     return seen
+
+
+@pytest.fixture(autouse=True)
+def no_real_gateway(monkeypatch):
+    """Sans fausse gateway, l'état des backends vise un port fermé : jamais un vrai service."""
+    monkeypatch.setenv("LLM_GATEWAY_URL", "http://127.0.0.1:9")
+    monkeypatch.delenv("LLM_MODE", raising=False)
+    monkeypatch.delenv("AI_ENABLED", raising=False)
 
 
 @pytest.fixture(autouse=True)
@@ -357,7 +369,7 @@ def test_reset_button_clears_every_filter(connected):
     select(at, "remote_work", "Hybrid")
     assert kpi_values(at)["Offres"] == "1"
 
-    at.sidebar.button[0].click().run()
+    at.sidebar.button(key="reset_filters").click().run()
 
     assert all(widget.value == [] for widget in at.sidebar.multiselect)
     assert kpi_values(at)["Offres"] == "4"
@@ -748,3 +760,531 @@ def test_logs_tell_which_queries_reached_the_database(connected, caplog):
         "Page affichée : 2 offre(s), filtres : {'Pays': ['USA']}",
         "Page affichée : 4 offre(s), filtres : aucun",
     ]
+
+
+# --------------------------------------------------------------------------- #
+# Assistant IA (issues #76, #77) : gateway remplacée par un faux transport
+# --------------------------------------------------------------------------- #
+
+DISCLAIMER = "Réponse générée par un modèle de langage, peut contenir des erreurs"
+
+
+def sse(*texts: str) -> bytes:
+    """Réponse en streaming au format OpenAI, telle que la gateway la relaie."""
+    events = [{"choices": [{"delta": {"content": text}}]} for text in texts]
+    return ("".join(f"data: {json.dumps(e)}\n\n" for e in events) + "data: [DONE]\n\n").encode()
+
+
+# Réponse de GET /v1/backends : Ollama disponible, OpenRouter configuré
+STATUS = {
+    "modes": ["auto", "ollama", "openrouter"],
+    "ollama": {"available": True, "model": "qwen2.5:0.5b"},
+    "openrouter": {"configured": True, "model": "vendor/model", "requests_per_minute": 10},
+}
+OLLAMA_DOWN = STATUS | {"ollama": {"available": False, "model": "qwen2.5:0.5b"}}
+
+
+class FakeGateway:
+    """Fausse gateway : `gateway(handler, status=…)` rend la liste des générations reçues.
+
+    GET /v1/backends répond `status` (None : la gateway ne répond pas) ; ces requêtes-là
+    sont comptées à part, dans `status_requests`.
+    """
+
+    def __init__(self, monkeypatch):
+        self.monkeypatch = monkeypatch
+        self.status_requests: list[httpx.Request] = []
+
+    def __call__(self, handler, status=STATUS) -> list[httpx.Request]:
+        received = []
+
+        def record(request):
+            if request.url.path == "/v1/backends":
+                self.status_requests.append(request)
+                if status is None:
+                    raise httpx.ConnectError("gateway absente", request=request)
+                return httpx.Response(200, json=status)
+            received.append(request)
+            return handler(request)
+
+        transport = httpx.MockTransport(record)
+        self.monkeypatch.setattr(
+            llm,
+            "make_client",
+            lambda config: httpx.Client(transport=transport, base_url="http://gw"),
+        )
+        return received
+
+
+@pytest.fixture
+def gateway(monkeypatch):
+    return FakeGateway(monkeypatch)
+
+
+def answering(*texts: str, backend: str = "ollama", model: str = "qwen2.5:0.5b"):
+    return lambda request: httpx.Response(
+        200, content=sse(*texts), headers={"X-LLM-Backend": backend, "X-LLM-Model": model}
+    )
+
+
+def raising(error: type[httpx.TransportError]):
+    """Gateway qui ne répond pas : délai dépassé, connexion refusée…"""
+
+    def handler(request):
+        raise error("pas de réponse", request=request)
+
+    return handler
+
+
+def summarize(at: AppTest) -> AppTest:
+    return at.button(key="assistant_summary").click().run()
+
+
+def ask(at: AppTest, question: str) -> AppTest:
+    at.text_area(key="assistant_question").input(question)
+    return at.button(key="assistant_ask").click().run()
+
+
+def test_assistant_zone_is_shown_with_its_warning(connected, gateway):
+    received = gateway(answering("ok"))
+
+    at = run_app()
+
+    assert "Assistant IA" in [subheader.value for subheader in at.subheader]
+    assert any(DISCLAIMER in caption.value for caption in at.caption)
+    assert at.button(key="assistant_summary").label == "Résumer la sélection"
+    # Rien n'est généré à l'affichage : seulement sur un clic
+    assert received == []
+
+
+def test_summary_is_generated_on_click_from_the_database_results(connected, gateway):
+    received = gateway(answering("Les rôles LLM ", "paient **plus** : 200 000 $."))
+
+    at = summarize(run_app())
+
+    assert not at.exception
+    assert not at.error
+    # Réponse affichée telle quelle : gras et « $ » ne sont pas interprétés
+    assert r"Les rôles LLM paient \*\*plus\*\* : 200 000 \$." in page_text(at)
+    assert any("via Ollama (qwen2.5:0.5b)" in caption.value for caption in at.caption)
+    body = json.loads(received[0].content)
+    assert body["model"] == "auto"
+    context = body["messages"][1]["content"]
+    # Contexte = résultats MySQL des requêtes du dashboard (4 offres de la base de test)
+    assert "Filtres actifs : aucun" in context
+    assert "LLM Engineer" in context
+    assert f"salaire annuel moyen 195{NBSP}000{NBSP}$" in context
+
+
+def test_summary_follows_the_filters(connected, gateway):
+    received = gateway(answering("ok"))
+
+    at = select(run_app(), "countries", "France")
+    summarize(at)
+
+    context = json.loads(received[0].content)["messages"][1]["content"]
+    assert "Filtres actifs : Pays = France." in context
+    assert "Data Scientist" not in context  # offre des USA, hors filtre
+
+
+def test_answer_stays_without_new_generation_until_filters_change(connected, gateway):
+    received = gateway(answering("Réponse gardée."))
+
+    at = summarize(run_app())
+    at.run()  # nouvel affichage sans clic
+
+    assert len(received) == 1
+    assert "Réponse gardée." in page_text(at)
+
+    select(at, "countries", "USA")
+    assert "Réponse gardée." not in page_text(at)
+    assert len(received) == 1
+
+
+def test_free_question_is_sent_with_the_context(connected, gateway):
+    received = gateway(answering("La France."))
+
+    at = ask(run_app(), "Quel pays paie le moins ?")
+
+    assert not at.exception
+    assert "La France." in page_text(at)
+    user = json.loads(received[0].content)["messages"][1]["content"]
+    assert "<question>\nQuel pays paie le moins ?\n</question>" in user
+    assert "<donnees>" in user
+
+
+def test_empty_question_is_not_sent(connected, gateway):
+    received = gateway(answering("ok"))
+
+    at = ask(run_app(), "   ")
+
+    assert received == []
+    assert "Écrivez une question" in at.warning[0].value
+
+
+def test_generated_text_never_reaches_the_database(connected, gateway, statements):
+    """Le modèle ne génère pas de SQL exécuté : sa réponse est seulement affichée."""
+    gateway(answering("DROP TABLE jobs; SELECT * FROM skills"))
+
+    at = run_app()
+    before = len(statements)
+    summarize(at)
+
+    assert len(statements) == before  # résultats déjà en cache, rien d'autre envoyé
+    assert kpi_values(at)["Offres"] == "4"
+
+
+def test_disabled_assistant_sends_no_request(connected, gateway, monkeypatch):
+    monkeypatch.setenv("AI_ENABLED", "false")
+    received = gateway(answering("ok"))
+
+    at = run_app()
+
+    assert any("Assistant IA désactivé" in info.value for info in at.info)
+    assert not [b for b in at.button if b.key == "assistant_summary"]
+    assert received == []
+    assert kpi_values(at)["Offres"] == "4"  # le reste du dashboard est là
+
+
+def test_invalid_configuration_is_explained(connected, monkeypatch):
+    monkeypatch.setenv("LLM_MODE", "inconnu")
+
+    at = run_app()
+
+    assert not at.exception
+    assert "Assistant IA mal configuré" in at.warning[0].value
+
+
+@pytest.mark.parametrize(
+    ("handler", "message"),
+    [
+        (
+            lambda request: httpx.Response(503, json={"error": {"message": "Ollama absent"}}),
+            "Assistant IA indisponible",
+        ),
+        (raising(httpx.ReadTimeout), "pas répondu à temps"),
+        (raising(httpx.ConnectError), "injoignable"),
+    ],
+    ids=["503", "timeout", "gateway-absente"],
+)
+def test_gateway_errors_are_shown_without_breaking_the_page(connected, gateway, handler, message):
+    gateway(handler)
+
+    at = summarize(run_app())
+
+    assert not at.exception
+    assert message in at.error[0].value
+    # Le reste de la page est toujours là, la base toujours « connectée »
+    assert kpi_values(at)["Offres"] == "4"
+    assert "Base connectée" in at.sidebar.success[0].value
+
+
+def test_missing_prompt_is_shown_without_request(connected, gateway, monkeypatch, tmp_path):
+    received = gateway(answering("ok"))
+    monkeypatch.setattr(assistant, "PROMPT_FILE", tmp_path / "absent.txt")
+
+    at = summarize(run_app())
+
+    assert not at.exception
+    assert "Prompt de l'assistant introuvable" in at.error[0].value
+    assert received == []
+
+
+def test_no_assistant_button_when_no_job_matches(connected, gateway):
+    at = select(select(run_app(), "countries", "France"), "experience_levels", "Lead (10+ yrs)")
+
+    assert any("rien à résumer" in info.value for info in at.info)
+    assert not [b for b in at.button if b.key == "assistant_summary"]
+
+
+# --------------------------------------------------------------------------- #
+# Choix du backend et « via … » : mode choisi par l'utilisateur, état des deux backends
+# --------------------------------------------------------------------------- #
+
+MODE_LABELS = ["Ollama, secours OpenRouter", "Ollama seul", "OpenRouter seul"]
+
+
+def sent_mode(request: httpx.Request) -> str:
+    return json.loads(request.content)["model"]
+
+
+def choose(at: AppTest, mode: str) -> AppTest:
+    return at.sidebar.radio(key="llm_mode").set_value(mode).run()
+
+
+def captions(at: AppTest) -> str:
+    return "\n".join(caption.value for caption in at.caption)
+
+
+def test_backend_selector_and_status_are_in_the_sidebar(connected, gateway):
+    gateway(answering("ok"))
+
+    at = run_app()
+
+    radio = at.sidebar.radio(key="llm_mode")
+    assert radio.options == MODE_LABELS
+    assert radio.value == "auto"
+    sidebar = "\n".join(caption.value for caption in at.sidebar.caption)
+    assert "Ollama : :green[disponible] (qwen2.5:0.5b)" in sidebar
+    assert "OpenRouter : :green[disponible] (vendor/model, 10 requêtes/min au plus)" in sidebar
+
+
+def test_default_mode_comes_from_the_environment(connected, gateway, monkeypatch):
+    monkeypatch.setenv("LLM_MODE", "openrouter")
+    received = gateway(answering("ok", backend="openrouter", model="vendor/model"))
+
+    at = summarize(run_app())
+
+    assert at.sidebar.radio(key="llm_mode").value == "openrouter"
+    assert sent_mode(received[0]) == "openrouter"
+
+
+def test_status_is_cached_between_displays(connected, gateway):
+    gateway(answering("ok"))
+
+    at = run_app()
+    at.run()
+    select(at, "countries", "USA")
+
+    assert len(gateway.status_requests) == 1
+
+
+def test_chosen_mode_applies_to_every_ai_function(connected, gateway):
+    received = gateway(answering('{"pays": ["USA"]}'))
+
+    at = choose(run_app(), "ollama")
+    at.button(key="ai_explain_by_job").click().run()
+    at.button(key="ai_kpi").click().run()
+    summarize(at)
+    natural(at, "offres aux USA")
+
+    assert [sent_mode(request) for request in received] == ["ollama"] * 4
+
+
+def test_fallback_to_openrouter_is_said_in_auto_mode(connected, gateway):
+    gateway(answering("Réponse.", backend="openrouter", model="vendor/model"), status=OLLAMA_DOWN)
+
+    at = summarize(run_app())
+
+    assert "via OpenRouter (vendor/model) — secours, Ollama indisponible" in captions(at)
+
+
+def test_openrouter_chosen_is_not_called_a_fallback(connected, gateway):
+    gateway(answering("Réponse.", backend="openrouter", model="vendor/model"))
+
+    at = summarize(choose(run_app(), "openrouter"))
+
+    assert "via OpenRouter (vendor/model)." in captions(at)
+    assert "secours" not in captions(at)
+
+
+def test_unavailable_chosen_mode_is_explained(connected, gateway):
+    unavailable = {"error": {"message": "Ollama est indisponible"}}
+    gateway(lambda request: httpx.Response(503, json=unavailable), status=OLLAMA_DOWN)
+
+    at = summarize(choose(run_app(), "ollama"))
+
+    message = "Ollama indisponible : choisissez OpenRouter ou le mode avec secours."
+    assert at.sidebar.warning[0].value == message  # annoncé avant même le clic
+    assert at.error[0].value == message
+    assert not at.exception
+    assert kpi_values(at)["Offres"] == "4"
+
+
+def test_openrouter_limit_is_explained(connected, gateway):
+    limited = {"error": {"message": "limite OpenRouter atteinte (10 requêtes/min)"}}
+    gateway(lambda request: httpx.Response(429, json=limited, headers={"Retry-After": "30"}))
+
+    at = summarize(choose(run_app(), "openrouter"))
+
+    assert "Trop de requêtes envoyées à OpenRouter" in at.error[0].value
+    assert not at.exception
+
+
+def test_missing_gateway_leaves_the_page_intact(connected, gateway):
+    gateway(raising(httpx.ConnectError), status=None)
+
+    at = run_app()
+
+    assert not at.exception
+    assert "gateway IA injoignable" in "\n".join(c.value for c in at.sidebar.caption)
+    assert kpi_values(at)["Offres"] == "4"
+    assert len(chart_titles(at)) == 7
+    # Les boutons restent : un clic dit clairement que l'IA ne répond pas
+    at.button(key="ai_explain_by_country").click().run()
+    assert "injoignable" in at.error[0].value
+
+
+def test_disabled_ai_sends_no_request_at_all(connected, gateway, monkeypatch):
+    monkeypatch.setenv("AI_ENABLED", "false")
+    received = gateway(answering("ok"))
+
+    at = run_app()
+
+    assert received == [] and gateway.status_requests == []
+    assert not at.sidebar.radio
+    assert not [b for b in at.button if b.key and b.key.startswith("ai_")]
+    assert not [t for t in at.sidebar.text_input if t.key == "nl_filter_request"]
+    assert "Assistant IA désactivé." in [c.value for c in at.sidebar.caption]
+
+
+# --------------------------------------------------------------------------- #
+# IA dans le dashboard : graphiques, indicateurs clés, filtre en langage naturel
+# --------------------------------------------------------------------------- #
+
+EXPLAINED = ["by_job", "by_country", "remote_work", "skills", "by_experience", "llm", "by_skill"]
+
+
+def user_message(request: httpx.Request) -> str:
+    return json.loads(request.content)["messages"][1]["content"]
+
+
+def test_each_chart_has_an_explain_button_and_nothing_is_generated(
+    connected, gateway, low_skill_threshold
+):
+    received = gateway(answering("ok"))
+
+    at = run_app()
+
+    for key in EXPLAINED:
+        assert at.button(key=f"ai_explain_{key}").label == "Expliquer ce graphique"
+    assert received == []
+
+
+def test_explanation_only_gets_the_table_of_its_chart(connected, gateway):
+    received = gateway(answering("Le **LLM Engineer** gagne 200 000 $."))
+
+    at = select(run_app(), "industries", "Finance")
+    at.button(key="ai_explain_by_job").click().run()
+
+    assert not at.exception
+    user = user_message(received[0])
+    assert "Filtres actifs : Secteur = Finance." in user
+    assert "Salaire annuel par métier" in user and "- LLM Engineer :" in user
+    assert "Data Scientist" not in user  # hors filtre
+    assert "Salaire annuel par pays" not in user  # tableau d'un autre graphique
+    assert "« Quels métiers paient le plus ? »" in user
+    assert r"Le \*\*LLM Engineer\*\* gagne 200 000 \$." in page_text(at)
+    assert "via Ollama (qwen2.5:0.5b)" in captions(at)
+
+
+def test_explanation_stays_until_filters_or_mode_change(connected, gateway):
+    received = gateway(answering("Explication gardée."))
+
+    at = run_app()
+    at.button(key="ai_explain_skills").click().run()
+    at.run()
+    assert "Explication gardée." in page_text(at)
+
+    choose(at, "openrouter")
+    assert "Explication gardée." not in page_text(at)
+    choose(at, "auto")
+    assert "Explication gardée." in page_text(at)  # même signature : réaffichée
+    select(at, "countries", "USA")
+    assert "Explication gardée." not in page_text(at)
+    assert len(received) == 1
+
+
+def test_key_facts_are_built_from_the_kpis(connected, gateway):
+    received = gateway(answering("- 4 offres\n- 195 000 $\n- 75"))
+
+    at = run_app().button(key="ai_kpi").click().run()
+
+    user = user_message(received[0])
+    assert assistant.KEY_FACTS_TASK in user
+    assert f"salaire annuel moyen 195{NBSP}000{NBSP}$" in user
+    assert "Salaire annuel par métier" not in user
+    assert "Ce qu'il faut retenir" in page_text(at)
+
+
+def test_comparison_with_the_whole_market_needs_a_filter(connected, gateway):
+    received = gateway(answering("La France paie moins que le marché."))
+
+    at = run_app()
+    assert not [b for b in at.button if b.key == "ai_compare"]
+
+    select(at, "countries", "France")
+    at.button(key="ai_compare").click().run()
+
+    user = user_message(received[0])
+    assert "Sélection. Indicateurs : 1 offres" in user
+    assert "Marché entier (toutes les offres). Indicateurs : 4 offres" in user
+
+
+def natural(at: AppTest, request: str) -> AppTest:
+    at.sidebar.text_input(key="nl_filter_request").input(request)
+    return at.sidebar.button(key="nl_filter_apply").click().run()
+
+
+def selected(at: AppTest) -> dict[str, list[str]]:
+    return {w.key.removeprefix("filter_"): w.value for w in at.sidebar.multiselect if w.value}
+
+
+def test_natural_language_filter_applies_only_values_of_the_database(connected, gateway):
+    reply = (
+        'Voici : ```json\n{"pays": ["france"], "experience": ["Entry"], '
+        '"mode_travail": ["Fully Remote", "Mars"], "sql": ["DROP TABLE jobs"]}\n```'
+    )
+    received = gateway(answering(reply))
+
+    at = natural(run_app(), "Je cherche des postes débutants en France en télétravail")
+
+    assert not at.exception
+    assert selected(at) == {
+        "countries": ["France"],
+        "experience_levels": ["Entry (0-2 yrs)"],
+        "remote_work": ["Fully Remote"],
+    }
+    assert kpi_values(at)["Offres"] == "1"
+    assert "Filtres appliqués : Pays = France" in at.sidebar.success[1].value
+    body = json.loads(received[0].content)
+    assert body["temperature"] == 0
+    assert "<demande>\nJe cherche des postes débutants" in body["messages"][1]["content"]
+    assert "pays : France | India | USA" in body["messages"][1]["content"]
+
+
+def test_natural_language_filter_replaces_the_selection(connected, gateway):
+    gateway(answering('{"pays": ["USA"]}'))
+
+    at = select(run_app(), "industries", "Retail")
+    natural(at, "offres aux USA")
+
+    assert selected(at) == {"countries": ["USA"]}
+
+
+@pytest.mark.parametrize("reply", ["pas du JSON", '{"pays": ["Mars"]}', "{}", '["USA"]'], ids=str)
+def test_natural_language_filter_not_understood(connected, gateway, reply):
+    gateway(answering(reply))
+
+    at = select(run_app(), "countries", "USA")
+    natural(at, "n'importe quoi")
+
+    assert "Je n'ai pas compris" in at.sidebar.warning[0].value
+    assert selected(at) == {"countries": ["USA"]}  # rien n'a changé
+    assert not at.exception
+
+
+def test_natural_language_filter_error_is_shown(connected, gateway):
+    gateway(raising(httpx.ConnectError))
+
+    at = natural(run_app(), "offres aux USA")
+
+    assert "injoignable" in at.sidebar.error[0].value
+    assert kpi_values(at)["Offres"] == "4"
+
+
+def test_empty_natural_language_request_is_not_sent(connected, gateway):
+    received = gateway(answering("{}"))
+
+    at = natural(run_app(), "  ")
+
+    assert received == []
+    assert "Écrivez une demande" in at.sidebar.warning[0].value
+
+
+def test_no_ai_button_on_the_charts_when_no_job_matches(connected, gateway):
+    gateway(answering("ok"))
+
+    at = select(select(run_app(), "countries", "France"), "experience_levels", "Lead (10+ yrs)")
+
+    assert not [b for b in at.button if b.key and b.key.startswith("ai_")]

@@ -1,0 +1,39 @@
+# Test T2 — démarrage de la stack (2026-12-08 12:06)
+# Sortie de `make smoke` (scripts/smoke.sh), étape T2, même exécution que T1 (dev 3a08a34,
+# IMAGE_TAG=preuve, profil « ia » exclu : app, db et gateway). Commande lancée par le script :
+#   docker compose up -d --wait --wait-timeout 180
+
+[T2] Démarrage de la stack (attente des healthchecks)
+ Volume ai-jobs_mysql_data Creating
+ Volume ai-jobs_mysql_data Creating
+ Network ai-jobs_backend Creating
+ Network ai-jobs_backend Creating
+ Volume ai-jobs_mysql_data Created
+ Volume ai-jobs_mysql_data Created
+ Network ai-jobs_backend Created
+ Network ai-jobs_backend Created
+ Container ai-jobs-gateway-1 Creating
+ Container ai-jobs-db-1 Creating
+ Container ai-jobs-db-1 Created
+ Container ai-jobs-app-1 Creating
+ Container ai-jobs-gateway-1 Created
+ Container ai-jobs-app-1 Created
+ Container ai-jobs-gateway-1 Starting
+ Container ai-jobs-db-1 Starting
+ Container ai-jobs-gateway-1 Started
+ Container ai-jobs-db-1 Started
+ Container ai-jobs-db-1 Waiting
+ Container ai-jobs-db-1 Healthy
+ Container ai-jobs-app-1 Starting
+ Container ai-jobs-app-1 Started
+ Container ai-jobs-gateway-1 Waiting
+ Container ai-jobs-app-1 Waiting
+ Container ai-jobs-db-1 Waiting
+ Container ai-jobs-gateway-1 Healthy
+ Container ai-jobs-db-1 Healthy
+ Container ai-jobs-app-1 Healthy
+
+# OK : volume, réseau backend et trois conteneurs créés puis démarrés.
+# L'ordre est respecté : app n'est créé qu'après db, et ne démarre qu'une fois db « Healthy »
+# (depends_on: condition: service_healthy), c'est-à-dire après l'import des 1 500 offres.
+# Durée totale de `make smoke` (build en cache, démarrage, contrôles, suppression) : 26 s.

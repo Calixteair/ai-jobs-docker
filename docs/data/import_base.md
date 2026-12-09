@@ -37,6 +37,7 @@ Ce que fait le projet pour lever cette limite :
 
 - **En local** : `make db-reset` supprime la base et son volume, le `make db-up` suivant réinitialise tout (schéma + import).
 - **Volume existant (staging, prod)** : `database/bin/schema-sync.sh` (#107) rejoue tous les scripts `*.sql` au démarrage quand leur empreinte a changé depuis la dernière application (table `_schema_sync`). D'où l'obligation pour 01 et 02 d'être rejouables.
+- **Kubernetes** : le Job `mysql-import` (`k8s/import-job.yaml`, `database/bin/import.sh`) rejoue `schema-sync.sh` depuis l'image de la base, contre le Service `mysql`, puis compare le nombre de lignes de chaque table à celui des CSV et force le rejeu s'ils diffèrent (base vidée ou abîmée).
 - **Données modifiées sans script modifié** : `schema-sync.sh` ne regarde que les `*.sql`. Le fichier `03_empreinte_donnees.sql`, généré au build, contient l'empreinte des CSV : si le nettoyage ou le dataset change, son contenu change, et l'import est rejoué. Si rien ne change, rien n'est rejoué au redémarrage.
 
 Conséquence à connaître : un rejeu **recrée les tables et recharge tout**. C'est voulu ici, car la base n'est alimentée que par le dataset (aucune écriture par l'application) ; ce ne serait pas acceptable pour une base où les utilisateurs écrivent des données.
