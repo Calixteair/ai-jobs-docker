@@ -3,7 +3,8 @@
 Comme db.py pour MySQL : aucune dépendance à Streamlit, le module se teste seul. L'application
 ne parle jamais à un modèle directement : elle passe par le service gateway (API compatible
 OpenAI, gateway/gateway.py), qui choisit le backend (Ollama ou OpenRouter) et le vrai modèle.
-L'application ne choisit que le mode : auto, ollama ou openrouter.
+L'application ne choisit que le mode : auto, ollama ou openrouter. Le mode par défaut vient de
+LLM_MODE ; l'utilisateur peut en choisir un autre dans la barre latérale (dataclasses.replace).
 
 Toute erreur (configuration, gateway absente, 503, délai dépassé, réponse illisible) devient
 une LlmError dont le message s'affiche tel quel : aucune autre exception ne sort de ce module.
@@ -20,6 +21,21 @@ import httpx
 logger = logging.getLogger(__name__)
 
 MODES = ("auto", "ollama", "openrouter")  # mêmes modes que la gateway
+# Libellés proposés à l'utilisateur, dans l'ordre de MODES
+MODE_LABELS = {
+    "auto": "Ollama, secours OpenRouter",
+    "ollama": "Ollama seul",
+    "openrouter": "OpenRouter seul",
+}
+BACKEND_NAMES = {"ollama": "Ollama", "openrouter": "OpenRouter"}
+# Le mode choisi ne peut pas répondre : quoi faire
+UNAVAILABLE = {
+    "auto": "Aucun modèle joignable pour le moment : ni Ollama, ni OpenRouter.",
+    "ollama": "Ollama indisponible : choisissez OpenRouter ou le mode avec secours.",
+    "openrouter": (
+        "OpenRouter n'est pas configuré sur ce serveur : choisissez Ollama ou le mode avec secours."
+    ),
+}
 FALSE_VALUES = ("0", "false", "no", "non", "off")
 # Réponse courte : un résumé ou une réponse à une question, pas un rapport. La gateway
 # plafonne de toute façon (LLM_MAX_TOKENS, 1024 par défaut).
@@ -27,6 +43,7 @@ MAX_TOKENS = 350
 # Assez bas pour rester factuel ; à 0,2 le petit modèle local répétait la même phrase en boucle
 TEMPERATURE = 0.5
 CONNECT_TIMEOUT_S = 3.0  # gateway absente : on le sait vite
+STATUS_TIMEOUT_S = 3.0  # état des backends : la gateway sonde Ollama en 1,5 s au plus
 
 
 class LlmError(Exception):
@@ -80,13 +97,27 @@ class ChatStream:
     """Réponse de la gateway, morceau par morceau (streaming).
 
     S'itère une seule fois : chaque élément est un morceau de texte. `backend` (ollama ou
-    openrouter, en-tête X-LLM-Backend) est connu dès que la gateway a répondu.
+    openrouter, en-tête X-LLM-Backend) et `model` (en-tête X-LLM-Model) sont connus dès que
+    la gateway a répondu. `via` dit ensuite par où la réponse est passée.
     """
 
-    def __init__(self, config: LlmConfig, messages: list[dict[str, str]]):
+    def __init__(
+        self,
+        config: LlmConfig,
+        messages: list[dict[str, str]],
+        max_tokens: int = MAX_TOKENS,
+        temperature: float = TEMPERATURE,
+    ):
         self.config = config
         self.messages = messages
+        self.max_tokens = max_tokens
+        self.temperature = temperature
         self.backend: str | None = None
+        self.model: str | None = None
+
+    @property
+    def via(self) -> str:
+        return via_label(self.config.mode, self.backend, self.model)
 
     def __iter__(self) -> Iterator[str]:
         if not self.config.enabled:
@@ -95,8 +126,8 @@ class ChatStream:
             "model": self.config.mode,
             "messages": self.messages,
             "stream": True,
-            "temperature": TEMPERATURE,
-            "max_tokens": MAX_TOKENS,
+            "temperature": self.temperature,
+            "max_tokens": self.max_tokens,
         }
         try:
             with (
@@ -104,8 +135,9 @@ class ChatStream:
                 client.stream("POST", "/v1/chat/completions", json=body) as resp,
             ):
                 if not resp.is_success:
-                    raise LlmError(refusal(resp.status_code, resp.read()))
+                    raise LlmError(refusal(resp.status_code, resp.read(), self.config.mode))
                 self.backend = resp.headers.get("X-LLM-Backend")
+                self.model = resp.headers.get("X-LLM-Model")
                 yield from read_events(resp.iter_lines())
         except httpx.TimeoutException:
             raise LlmError(
@@ -120,13 +152,19 @@ class ChatStream:
             ) from None
 
 
-def refusal(status: int, raw: bytes) -> str:
-    """Message lisible pour une réponse en erreur de la gateway."""
+def refusal(status: int, raw: bytes, mode: str = "auto") -> str:
+    """Message lisible pour une réponse en erreur de la gateway, selon le mode demandé."""
     try:
         detail = json.loads(raw)["error"]["message"]
     except (ValueError, KeyError, TypeError):
         detail = None
     logger.warning("La gateway IA a répondu %s : %s", status, detail)
+    if status == 503 and mode in ("ollama", "openrouter"):
+        return UNAVAILABLE[mode]
+    if status == 429:
+        # Limite OPENROUTER_RPM de la gateway, ou quota d'OpenRouter lui-même
+        advice = "." if mode == "ollama" else " ou choisissez Ollama."
+        return "Trop de requêtes envoyées à OpenRouter : réessayez dans une minute" + advice
     if status == 503:
         # Aucun backend : Ollama absent ou pas prêt, et pas de clé OpenRouter
         return "Assistant IA indisponible : aucun modèle n'est joignable pour le moment" + (
@@ -159,3 +197,59 @@ def read_events(lines: Iterator[str]) -> Iterator[str]:
             text = delta.get("content") if isinstance(delta, dict) else None
             if isinstance(text, str) and text:
                 yield text
+
+
+def via_label(mode: str, backend: str | None, model: str | None) -> str:
+    """Par où une réponse est passée, affiché sous chaque réponse de l'IA.
+
+    En mode auto, une réponse d'OpenRouter est un secours : Ollama n'était pas disponible
+    (ou a échoué), ce que l'utilisateur doit savoir.
+    """
+    if backend not in BACKEND_NAMES:
+        return "via la gateway IA (backend inconnu)"
+    label = f"via {BACKEND_NAMES[backend]}" + (f" ({model})" if model else "")
+    if mode == "auto" and backend == "openrouter":
+        label += " — secours, Ollama indisponible"
+    return label
+
+
+@dataclass(frozen=True)
+class BackendsStatus:
+    """État des deux backends, tel que la gateway le donne (GET /v1/backends)."""
+
+    ollama_available: bool
+    ollama_model: str
+    openrouter_configured: bool
+    openrouter_model: str
+    openrouter_rpm: int | None = None
+
+    def usable(self, mode: str) -> bool:
+        """Le mode peut-il répondre, d'après cet état ?"""
+        if mode == "ollama":
+            return self.ollama_available
+        if mode == "openrouter":
+            return self.openrouter_configured
+        return self.ollama_available or self.openrouter_configured
+
+
+def fetch_status(config: LlmConfig) -> BackendsStatus:
+    """État des backends ; LlmError si la gateway est absente ou répond autre chose."""
+    if not config.enabled:
+        raise LlmError("Assistant IA désactivé.")
+    try:
+        with make_client(config) as client:
+            resp = client.get("/v1/backends", timeout=STATUS_TIMEOUT_S)
+        resp.raise_for_status()
+        data = resp.json()
+        ollama, openrouter = data["ollama"], data["openrouter"]
+        rpm = openrouter.get("requests_per_minute")
+        return BackendsStatus(
+            ollama_available=ollama["available"] is True,
+            ollama_model=str(ollama["model"]),
+            openrouter_configured=openrouter["configured"] is True,
+            openrouter_model=str(openrouter["model"]),
+            openrouter_rpm=rpm if isinstance(rpm, int) and not isinstance(rpm, bool) else None,
+        )
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError, KeyError, TypeError, AttributeError):
+        logger.warning("État des backends IA illisible ou gateway injoignable")
+        raise LlmError("Gateway IA injoignable : état des modèles inconnu.") from None

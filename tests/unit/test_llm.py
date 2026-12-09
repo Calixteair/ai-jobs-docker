@@ -1,5 +1,6 @@
 """Tests du client de la gateway IA (app/llm.py), gateway remplacée par un faux transport."""
 
+import dataclasses
 import json
 
 import httpx
@@ -227,3 +228,120 @@ def test_events_without_text_are_skipped():
     ]
 
     assert list(llm.read_events(iter(lines))) == ["Texte"]
+
+
+# --------------------------------------------------------------------------- #
+# Mode choisi par l'utilisateur, « via … », limite OpenRouter, état des backends
+# --------------------------------------------------------------------------- #
+
+
+def with_mode(mode: str) -> llm.LlmConfig:
+    return dataclasses.replace(CONFIG, mode=mode)
+
+
+def test_chosen_mode_and_generation_settings_are_sent(gateway):
+    gateway(lambda request: httpx.Response(200, content=sse("{}")))
+
+    "".join(llm.ChatStream(with_mode("ollama"), MESSAGES, max_tokens=150, temperature=0.0))
+
+    body = json.loads(gateway.requests[0].content)
+    assert (body["model"], body["max_tokens"], body["temperature"]) == ("ollama", 150, 0.0)
+
+
+def test_model_that_answered_is_known(gateway):
+    headers = {"X-LLM-Backend": "openrouter", "X-LLM-Model": "vendor/model"}
+    gateway(lambda request: httpx.Response(200, content=sse("ok"), headers=headers))
+
+    _, stream = answer()
+
+    assert stream.model == "vendor/model"
+    assert stream.via == "via OpenRouter (vendor/model) — secours, Ollama indisponible"
+
+
+@pytest.mark.parametrize(
+    ("mode", "backend", "model", "label"),
+    [
+        ("auto", "ollama", "qwen2.5:0.5b", "via Ollama (qwen2.5:0.5b)"),
+        ("ollama", "ollama", "qwen2.5:0.5b", "via Ollama (qwen2.5:0.5b)"),
+        ("openrouter", "openrouter", "vendor/model", "via OpenRouter (vendor/model)"),
+        ("auto", "openrouter", None, "via OpenRouter — secours, Ollama indisponible"),
+        ("auto", None, None, "via la gateway IA (backend inconnu)"),
+        ("auto", "autre", "x", "via la gateway IA (backend inconnu)"),
+    ],
+)
+def test_via_label(mode, backend, model, label):
+    assert llm.via_label(mode, backend, model) == label
+
+
+@pytest.mark.parametrize(
+    ("mode", "message"),
+    [
+        ("ollama", "Ollama indisponible : choisissez OpenRouter ou le mode avec secours."),
+        ("openrouter", "OpenRouter n'est pas configuré sur ce serveur"),
+        ("auto", "Assistant IA indisponible"),
+    ],
+)
+def test_unavailable_mode_is_explained(gateway, mode, message):
+    gateway(lambda request: httpx.Response(503, json={"error": {"message": "indisponible"}}))
+
+    with pytest.raises(llm.LlmError, match=message):
+        answer(with_mode(mode))
+
+
+@pytest.mark.parametrize(
+    ("mode", "advice"), [("openrouter", " ou choisissez Ollama."), ("ollama", "minute.")]
+)
+def test_openrouter_limit_is_explained(gateway, mode, advice):
+    gateway(lambda request: httpx.Response(429, json={"error": {"message": "limite"}}))
+
+    with pytest.raises(llm.LlmError, match="Trop de requêtes envoyées à OpenRouter") as error:
+        answer(with_mode(mode))
+
+    assert str(error.value).endswith(advice)
+
+
+STATUS = {
+    "modes": ["auto", "ollama", "openrouter"],
+    "ollama": {"available": False, "model": "qwen2.5:0.5b"},
+    "openrouter": {"configured": True, "model": "vendor/model", "requests_per_minute": 10},
+}
+
+
+def test_status_of_the_backends_is_read(gateway):
+    gateway(lambda request: httpx.Response(200, json=STATUS))
+
+    status = llm.fetch_status(CONFIG)
+
+    assert (gateway.requests[0].method, gateway.requests[0].url.path) == ("GET", "/v1/backends")
+    assert status == llm.BackendsStatus(False, "qwen2.5:0.5b", True, "vendor/model", 10)
+    assert [status.usable(mode) for mode in llm.MODES] == [True, False, True]
+
+
+def unreachable(request):
+    raise httpx.ConnectError("gateway absente", request=request)
+
+
+@pytest.mark.parametrize(
+    "handler",
+    [
+        lambda request: httpx.Response(200, json={"ollama": "?"}),
+        lambda request: httpx.Response(200, text="pas du JSON"),
+        lambda request: httpx.Response(500),
+        unreachable,
+    ],
+    ids=["incomplet", "illisible", "500", "absente"],
+)
+def test_unknown_status_is_a_readable_error(gateway, handler):
+    gateway(handler)
+
+    with pytest.raises(llm.LlmError, match="Gateway IA injoignable"):
+        llm.fetch_status(CONFIG)
+
+
+def test_disabled_ai_does_not_ask_the_status(gateway):
+    gateway(lambda request: httpx.Response(200, json=STATUS))
+
+    with pytest.raises(llm.LlmError, match="désactivé"):
+        llm.fetch_status(dataclasses.replace(CONFIG, enabled=False))
+
+    assert gateway.requests == []
