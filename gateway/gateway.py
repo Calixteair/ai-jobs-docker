@@ -8,14 +8,19 @@ Le vrai modèle est fixé par backend (OLLAMA_MODEL, OPENROUTER_MODEL) : l'app n
 Seuls les champs de génération courants sont relayés (liste blanche) et max_tokens est plafonné :
 l'app ne peut ni choisir un autre modèle OpenRouter (« models », « provider »), ni faire
 exploser le coût.
-La réponse du backend (streaming compris) est relayée telle quelle, avec l'en-tête X-LLM-Backend.
+La réponse du backend (streaming compris) est relayée telle quelle, avec les en-têtes X-LLM-Backend
+(backend qui a répondu) et X-LLM-Model (vrai modèle).
+Les requêtes envoyées à OpenRouter sont limitées par minute (OPENROUTER_RPM) : la production est
+publique, la clé ne doit pas pouvoir être vidée par une boucle de clics. Au-delà : 429.
 """
 
 import asyncio
 import json
 import logging
 import os
+import math
 import time
+from collections import deque
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -45,6 +50,8 @@ class Settings:
     request_timeout: float = 120.0
     # Plafond de tokens générés par réponse, appliqué aussi quand l'app n'en demande pas
     max_tokens: int = 1024
+    # Requêtes OpenRouter acceptées par minute, tous utilisateurs confondus (0 = illimité)
+    openrouter_rpm: int = 10
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -55,6 +62,9 @@ class Settings:
         if max_tokens < 1:
             # Refus au démarrage : sinon max_tokens=0 partirait vers les backends à chaque requête
             raise ValueError(f"LLM_MAX_TOKENS doit être un entier ≥ 1 (reçu : {max_tokens})")
+        rpm = int(env("OPENROUTER_RPM", cls.openrouter_rpm))
+        if rpm < 0:
+            raise ValueError(f"OPENROUTER_RPM doit être un entier ≥ 0 (reçu : {rpm})")
         return cls(
             ollama_url=env("OLLAMA_URL", cls.ollama_url).rstrip("/"),
             ollama_model=env("OLLAMA_MODEL", cls.ollama_model),
@@ -65,6 +75,7 @@ class Settings:
             probe_ttl=float(env("LLM_PROBE_TTL", cls.probe_ttl)),
             request_timeout=float(env("LLM_REQUEST_TIMEOUT", cls.request_timeout)),
             max_tokens=max_tokens,
+            openrouter_rpm=rpm,
         )
 
 
@@ -117,6 +128,31 @@ class OllamaProbe:
         return model in names or f"{model}:latest" in names
 
 
+class RateLimit:
+    """Au plus `per_minute` requêtes sur une fenêtre glissante de 60 s (0 = illimité).
+
+    Compteur en mémoire, propre à ce processus : la gateway tourne en un seul exemplaire.
+    """
+
+    WINDOW_S = 60.0
+
+    def __init__(self, per_minute: int, clock: Callable[[], float]):
+        self.per_minute, self._clock = per_minute, clock
+        self._sent: deque[float] = deque()
+
+    def acquire(self) -> float:
+        """0 si la requête peut partir (elle est alors comptée), sinon les secondes à attendre."""
+        if not self.per_minute:
+            return 0.0
+        now = self._clock()
+        while self._sent and now - self._sent[0] >= self.WINDOW_S:
+            self._sent.popleft()
+        if len(self._sent) >= self.per_minute:
+            return self.WINDOW_S - (now - self._sent[0])
+        self._sent.append(now)
+        return 0.0
+
+
 class NoBackend(Exception):
     """Aucun backend utilisable pour ce mode : 503 avec un message lisible par l'app."""
 
@@ -124,8 +160,10 @@ class NoBackend(Exception):
 class Router:
     """Choisit les backends d'un mode et relaie la requête au premier qui répond."""
 
-    def __init__(self, client: httpx.AsyncClient, s: Settings, probe: OllamaProbe):
-        self.client, self.probe = client, probe
+    def __init__(
+        self, client: httpx.AsyncClient, s: Settings, probe: OllamaProbe, limit: RateLimit
+    ):
+        self.client, self.probe, self.limit = client, probe, limit
         self.ollama = Backend("ollama", f"{s.ollama_url}/v1", s.ollama_model, {})
         self.openrouter = None
         if s.openrouter_key:
@@ -154,14 +192,22 @@ class Router:
         for backend in fallbacks:
             resp = await self._send(backend, body)
             if resp is not None and resp.is_success:
-                return relay(resp, backend.name)
+                return relay(resp, backend)
             if resp is not None:
                 log.warning("%s a répondu %s, bascule", backend.name, resp.status_code)
                 await resp.aclose()
+        if final is self.openrouter and (wait := self.limit.acquire()):
+            log.warning("limite OpenRouter atteinte (%s requêtes/min)", self.limit.per_minute)
+            return error(
+                429,
+                f"limite OpenRouter atteinte ({self.limit.per_minute} requêtes/min), "
+                f"réessayez dans {math.ceil(wait)} s",
+                headers={"Retry-After": str(math.ceil(wait))},
+            )
         resp = await self._send(final, body)
         if resp is None:
             return error(502, f"{final.name} injoignable")
-        return relay(resp, final.name)
+        return relay(resp, final)
 
     async def _send(self, backend: Backend, body: dict) -> httpx.Response | None:
         request = self.client.build_request(
@@ -187,8 +233,8 @@ class BadRequest(Exception):
         self.status = status
 
 
-def error(status: int, message: str) -> JSONResponse:
-    return JSONResponse({"error": {"message": message}}, status_code=status)
+def error(status: int, message: str, headers: dict[str, str] | None = None) -> JSONResponse:
+    return JSONResponse({"error": {"message": message}}, status_code=status, headers=headers)
 
 
 async def read_body(request: Request) -> bytes:
@@ -225,14 +271,14 @@ def parse_chat(raw: bytes, max_tokens: int) -> tuple[str, dict]:
     return mode, {**forwarded, "max_tokens": min(asked, max_tokens)}
 
 
-def relay(resp: httpx.Response, backend: str) -> StreamingResponse:
-    log.info("réponse de %s (%s)", backend, resp.status_code)
+def relay(resp: httpx.Response, backend: Backend) -> StreamingResponse:
+    log.info("réponse de %s (%s)", backend.name, resp.status_code)
     return StreamingResponse(
         # Contenu décodé (gzip éventuel retiré) : seul content-type est relayé, pas content-encoding
         resp.aiter_bytes(),
         status_code=resp.status_code,
         media_type=resp.headers.get("content-type", "application/json"),
-        headers={"X-LLM-Backend": backend},
+        headers={"X-LLM-Backend": backend.name, "X-LLM-Model": backend.model},
         background=BackgroundTask(resp.aclose),
     )
 
@@ -246,7 +292,7 @@ def create_app(
     timeout = httpx.Timeout(s.request_timeout, connect=5.0)
     client = httpx.AsyncClient(transport=transport, timeout=timeout)
     probe = OllamaProbe(client, s, clock)
-    router = Router(client, s, probe)
+    router = Router(client, s, probe, RateLimit(s.openrouter_rpm, clock))
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -267,6 +313,7 @@ def create_app(
             "openrouter": {
                 "configured": router.openrouter is not None,
                 "model": s.openrouter_model,
+                "requests_per_minute": s.openrouter_rpm,
             },
         }
 
