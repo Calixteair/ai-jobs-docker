@@ -43,8 +43,8 @@ Application Web d'analyse du marché de l'emploi IA (1 500 offres, 25 colonnes) 
 
 ## 1. Démarrage rapide
 
-**Prérequis** : Docker Engine 24+ (ou Docker Desktop) avec Docker Compose v2, Git. Rien d'autre :
-ni Python ni MySQL à installer sur la machine.
+**Prérequis** : Docker Engine 24+ (ou Docker Desktop) avec Docker Compose v2, Git, et une connexion Internet
+au premier build (images de base, paquets Python). Rien d'autre : ni Python ni MySQL à installer sur la machine.
 
 ```bash
 git clone https://github.com/Calixteair/ai-jobs-docker.git
@@ -55,12 +55,15 @@ docker compose up --build
 
 Ouvrir **http://localhost:8501**.
 
+La commande reste au premier plan et affiche les logs : `Ctrl+C` arrête la stack (données conservées).
+Pour la lancer en arrière-plan : `docker compose up --build -d`.
+
 Au premier lancement, Compose construit trois images (application, base, gateway), crée la base et
 y importe les 1 500 offres. L'application attend que la base soit prête (healthcheck) avant de démarrer.
 
 > **Assistant IA et premier démarrage** : `.env.example` active le profil `ia`, qui lance aussi un
-> conteneur Ollama et télécharge un petit modèle. La première fois, compter **~9 minutes**
-> (image Ollama de 5 Go + modèle de 400 Mo), puis tout reste en cache.
+> conteneur Ollama et télécharge un petit modèle. La première fois, compter **9 à 16 minutes**
+> selon la connexion (image Ollama de 5 Go + modèle de 400 Mo), puis tout reste en cache.
 > Pour un démarrage rapide sans IA, mettre `COMPOSE_PROFILES=` dans `.env` : le dashboard fonctionne
 > normalement, seul l'assistant est indisponible.
 
@@ -97,6 +100,10 @@ docker compose down -v --rmi all
 docker compose build --no-cache
 docker compose up
 ```
+
+Avec le profil `ia` actif (défaut de `.env.example`), `--rmi all` supprime aussi l'image `ollama/ollama` (5 Go) :
+le `docker compose up` suivant la retélécharge (9 à 16 min). Pour une reconstruction rapide, mettre d'abord
+`COMPOSE_PROFILES=` dans `.env`.
 
 ## 3. Architecture
 
@@ -328,9 +335,10 @@ make k8s-down     # supprime le cluster et ses données
 |---|---|---|
 | `port is already allocated` sur 8501 | Port déjà utilisé sur la machine | Changer `APP_PORT` dans `.env`, puis ouvrir `http://localhost:<APP_PORT>` |
 | `Variable manquante, voir .env.example` | Fichier `.env` absent | `cp .env.example .env` |
-| Premier démarrage très long | Téléchargement d'Ollama et du modèle (profil `ia`) | Attendre (~9 min la première fois) ou mettre `COMPOSE_PROFILES=` dans `.env` |
+| Premier démarrage très long | Téléchargement d'Ollama et du modèle (profil `ia`) | Attendre (9 à 16 min la première fois) ou mettre `COMPOSE_PROFILES=` dans `.env` |
 | `app` ne démarre pas, `db` « unhealthy » | Import en échec | `docker compose logs db`, puis `docker compose down -v && docker compose up --build` |
 | Page bloquée sur « Please wait… » derrière un proxy | WebSockets non relayés | Activer le support WebSocket du reverse proxy |
+| `ReadTimeoutError … files.pythonhosted.org` pendant le build | Réseau lent ou filtré vers PyPI | Relancer `docker compose build` ; derrière un proxy, configurer le proxy de Docker |
 | Assistant IA « indisponible » | Ollama pas encore prêt, ou profil `ia` désactivé | `docker compose ps ollama` ; le dashboard reste utilisable |
 
 ## 11. Contribuer

@@ -8,7 +8,7 @@
 ## 1. Vue d'ensemble
 
 ```
-Jenkins (jenkins.calixteair.fr)                       VPS calixteair.fr (SSH :5485)
+Jenkins (jenkins.calixteair.fr)                       VPS calixteair.fr (SSH)
 ───────────────────────────────                       ─────────────────────────────
 merge signé dans dev ─► tests ─► Harbor :app-sha-*, :db-sha-* ─► ssh ci-ai-jobs-staging ─► stack-sync ai-jobs-staging <commit>
 push main ─► tests ─► Harbor :app-latest, :db-latest      (pas de déploiement)
