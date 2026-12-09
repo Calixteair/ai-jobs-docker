@@ -67,6 +67,8 @@ services:
       OLLAMA_MODEL: ${OLLAMA_MODEL:-}
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
       OPENROUTER_MODEL: ${OPENROUTER_MODEL:-}
+      # Requêtes OpenRouter par minute, tous utilisateurs confondus (vide = 10, 0 = illimité)
+      OPENROUTER_RPM: ${OPENROUTER_RPM:-}
     networks:
       - backend
     restart: unless-stopped

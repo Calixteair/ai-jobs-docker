@@ -8,8 +8,14 @@ exécuté (pas de SQL généré, donc pas d'injection SQL possible par ce chemin
 Contre l'injection de consignes (prompt injection), les libellés du dataset et la question
 de l'utilisateur sont nettoyés, bornés en longueur et placés entre balises, que le prompt
 système (prompts/assistant_systeme.txt, versionné) désigne comme des données.
+
+Le filtre en langage naturel est le seul cas où une réponse du modèle a un effet : elle
+coche des filtres. Le modèle renvoie un JSON {filtre: [valeurs]}, et seules les valeurs
+présentes dans les options lues dans la base (queries.filter_options) sont gardées : rien
+d'autre que des choix déjà proposés à l'utilisateur ne peut en sortir, et jamais du SQL.
 """
 
+import json
 import math
 import re
 from dataclasses import dataclass
@@ -20,18 +26,40 @@ from formatting import format_int, format_pct, format_score, format_signed_pct, 
 from llm import LlmError
 
 PROMPT_FILE = Path(__file__).resolve().parent / "prompts" / "assistant_systeme.txt"
+FILTER_PROMPT_FILE = Path(__file__).resolve().parent / "prompts" / "filtre_systeme.txt"
 
 # Bornes de taille : un petit modèle local a une fenêtre de contexte courte, et un contexte
 # borné limite aussi ce qu'un libellé malveillant pourrait y glisser.
 MAX_CONTEXT_CHARS = 3500
 MAX_LABEL_CHARS = 60
 MAX_QUESTION_CHARS = 500
+MAX_REQUEST_CHARS = 200  # demande de filtre en langage naturel
+MAX_OPTIONS = 40  # valeurs proposées au modèle par filtre
 
 SUMMARY_TASK = (
     "Résume ces données en quatre à six phrases courtes, une idée par phrase : salaire moyen, "
     "métier et pays les mieux payés, compétence la plus demandée, effet de l'expérience. Cite "
     "quelques chiffres clés sans recopier les listes. Termine par une précaution de lecture."
 )
+
+KEY_FACTS_TASK = (
+    "Donne exactement trois puces courtes, chacune commençant par « - », sur ces indicateurs : "
+    "ce qu'il faut en retenir. Cite les chiffres tels quels. Rien avant ni après les puces."
+)
+COMPARE_TASK = (
+    "En une ou deux phrases, compare la sélection au marché entier : nombre d'offres, salaire "
+    "moyen et médian, score de demande. Cite les chiffres tels quels."
+)
+
+
+def chart_task(title: str) -> str:
+    """Explication d'un graphique ; `title` est un titre du dashboard, jamais une saisie."""
+    return (
+        f"Ces données sont celles du graphique « {clean(title, 120)} ». Explique-le en deux à "
+        "quatre phrases courtes : ce qu'il montre, le point le plus marquant, une précaution "
+        "de lecture. Cite les chiffres tels quels."
+    )
+
 
 # Colonne d'un résultat de queries.py -> (libellé, mise en forme) dans le contexte
 VALUE_COLUMNS = {
@@ -104,6 +132,10 @@ def describe_row(row: pd.Series, label: str) -> str:
     return f"- {clean(row[label], MAX_LABEL_CHARS)} : {' ; '.join(values)}"
 
 
+# Résultat -> sa section, pour expliquer un seul graphique
+SECTIONS_BY_KEY = {section.key: section for section in SECTIONS}
+
+
 def describe_section(table: pd.DataFrame | None, section: Section) -> list[str]:
     if table is None or table.empty:
         return []
@@ -147,37 +179,147 @@ def build_context(
     lines = [describe_filters(active_filters), describe_kpis(kpi)]
     for section in SECTIONS:
         lines += describe_section(results.get(section.key), section)
-    context = "\n".join(lines)
+    return bounded("\n".join(lines))
+
+
+def bounded(context: str) -> str:
+    """Contexte coupé à MAX_CONTEXT_CHARS, à la fin d'une ligne."""
     if len(context) <= MAX_CONTEXT_CHARS:
         return context
-    kept = context[:MAX_CONTEXT_CHARS].rsplit("\n", 1)[0]
-    return kept + "\n(contexte tronqué)"
+    return context[:MAX_CONTEXT_CHARS].rsplit("\n", 1)[0] + "\n(contexte tronqué)"
 
 
-def system_prompt() -> str:
-    """Prompt système versionné, sans ses lignes de commentaire."""
+def chart_context(
+    active_filters: dict[str, list[str]], key: str, table: pd.DataFrame | None
+) -> str:
+    """Contexte d'un seul graphique : les filtres, puis le tableau de ce graphique."""
+    lines = [describe_filters(active_filters)] + describe_section(table, SECTIONS_BY_KEY[key])
+    return bounded("\n".join(lines))
+
+
+def kpi_context(active_filters: dict[str, list[str]], kpi: pd.Series) -> str:
+    """Contexte des indicateurs clés de la sélection."""
+    return bounded(f"{describe_filters(active_filters)}\n{describe_kpis(kpi)}")
+
+
+def compare_context(active_filters: dict[str, list[str]], kpi: pd.Series, market: pd.Series) -> str:
+    """Indicateurs de la sélection, puis ceux du marché entier (sans filtre)."""
+    return bounded(
+        f"{describe_filters(active_filters)}\nSélection. {describe_kpis(kpi)}\n"
+        f"Marché entier (toutes les offres). {describe_kpis(market)}"
+    )
+
+
+def system_prompt(path: Path | None = None) -> str:
+    """Prompt système versionné (PROMPT_FILE par défaut), sans ses lignes de commentaire."""
     try:
-        text = PROMPT_FILE.read_text(encoding="utf-8")
+        text = (path or PROMPT_FILE).read_text(encoding="utf-8")
     except OSError:
         raise LlmError("Prompt de l'assistant introuvable : image incomplète ?") from None
     return "\n".join(line for line in text.splitlines() if not line.startswith("#")).strip()
 
 
-def messages(context: str, question: str | None = None) -> list[dict[str, str]]:
+def messages(
+    context: str, question: str | None = None, task: str | None = None
+) -> list[dict[str, str]]:
     """Messages au format OpenAI : prompt système, puis données et demande.
 
-    Sans question : résumé de la sélection. Avec une question : elle est nettoyée et bornée
-    à MAX_QUESTION_CHARS.
+    Sans question ni tâche : résumé de la sélection. Une question est nettoyée et bornée à
+    MAX_QUESTION_CHARS ; une tâche (explication d'un graphique, points à retenir) est un
+    texte du dashboard, jamais une saisie de l'utilisateur.
     """
-    if question is None:
-        task = SUMMARY_TASK
-    else:
+    if question is not None:
         task = (
             "Réponds à la question de l'utilisateur sur ces données :\n"
             f"<question>\n{clean(question, MAX_QUESTION_CHARS)}\n</question>"
         )
     user = (
         "Données du tableau de bord pour les filtres actifs :\n"
-        f"<donnees>\n{context}\n</donnees>\n\n{task}"
+        f"<donnees>\n{context}\n</donnees>\n\n{task or SUMMARY_TASK}"
     )
     return [{"role": "system", "content": system_prompt()}, {"role": "user", "content": user}]
+
+
+# --------------------------------------------------------------------------- #
+# Filtre en langage naturel : demande -> JSON du modèle -> valeurs de la liste blanche
+# --------------------------------------------------------------------------- #
+
+# Clé attendue dans le JSON du modèle -> champ de queries.Filters. Des clés françaises
+# courtes : un petit modèle les recopie plus sûrement que « experience_levels ».
+FILTER_KEYS = {
+    "pays": "countries",
+    "experience": "experience_levels",
+    "secteur": "industries",
+    "mode_travail": "remote_work",
+    "categorie": "job_categories",
+    "metier": "job_titles",
+}
+
+
+def filter_messages(request: str, options: dict[str, list[str]]) -> list[dict[str, str]]:
+    """Messages pour traduire une demande en filtres : les valeurs permises, puis la demande."""
+    lines = [
+        f"{key} : " + " | ".join(clean(v, MAX_LABEL_CHARS) for v in options[name][:MAX_OPTIONS])
+        for key, name in FILTER_KEYS.items()
+    ]
+    user = (
+        "Valeurs permises pour chaque filtre :\n"
+        "<valeurs>\n" + "\n".join(lines) + "\n</valeurs>\n\n"
+        "Demande de l'utilisateur :\n"
+        f"<demande>\n{clean(request, MAX_REQUEST_CHARS)}\n</demande>"
+    )
+    return [
+        {"role": "system", "content": system_prompt(FILTER_PROMPT_FILE)},
+        {"role": "user", "content": user},
+    ]
+
+
+def normalize(value: str) -> str:
+    return " ".join(str(value).lower().split())
+
+
+def match_option(value: object, choices: list[str]) -> str | None:
+    """L'option de la base que désigne `value`, ou None.
+
+    Égalité sans tenir compte de la casse, ou nom court sans la parenthèse (« Senior » pour
+    « Senior (6-9 yrs) »). Le résultat est toujours une option de `choices`, jamais `value`.
+    """
+    if not isinstance(value, str) or not value.strip():
+        return None
+    wanted = normalize(value)
+    for choice in choices:
+        if normalize(choice) == wanted or normalize(choice.split(" (")[0]) == wanted:
+            return choice
+    return None
+
+
+def json_object(text: str) -> dict | None:
+    """Le premier objet JSON de la réponse (le modèle l'entoure parfois de texte ou de ```)."""
+    start, end = text.find("{"), text.rfind("}")
+    if start < 0 or end <= start:
+        return None
+    try:
+        data = json.loads(text[start : end + 1])
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def parse_filters(text: str, options: dict[str, list[str]]) -> dict[str, list[str]]:
+    """Filtres reconnus dans la réponse du modèle : {champ de Filters: [options]}.
+
+    Clé inconnue, valeur hors des options de la base, JSON invalide : ignorés. Un résultat
+    vide veut dire « rien compris ».
+    """
+    data = json_object(text) or {}
+    found = {}
+    for key, raw in data.items():
+        name = FILTER_KEYS.get(normalize(key))
+        if name is None:
+            continue
+        values = raw if isinstance(raw, list) else [raw]
+        matched = [match_option(v, options.get(name, [])) for v in values[:MAX_OPTIONS]]
+        kept = sorted({m for m in matched if m is not None}, key=options[name].index)
+        if kept:
+            found[name] = kept
+    return found

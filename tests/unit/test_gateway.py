@@ -84,7 +84,7 @@ class Clock:
         return self.now
 
 
-def make_client(backends: FakeBackends, key="fake-key-for-tests", clock=None) -> TestClient:
+def make_client(backends: FakeBackends, key="fake-key-for-tests", clock=None, rpm=10) -> TestClient:
     settings = Settings(
         ollama_url=OLLAMA,
         ollama_model="qwen3:8b",
@@ -92,6 +92,7 @@ def make_client(backends: FakeBackends, key="fake-key-for-tests", clock=None) ->
         openrouter_model="vendor/model",
         openrouter_key=key,
         max_tokens=512,
+        openrouter_rpm=rpm,
     )
     app = create_app(settings, transport=httpx.MockTransport(backends), clock=clock or Clock())
     return TestClient(app)
@@ -109,6 +110,7 @@ def test_auto_uses_ollama_when_available(mode):
     resp = chat(make_client(FakeBackends()), mode)
     assert resp.status_code == 200
     assert resp.headers["X-LLM-Backend"] == "ollama"
+    assert resp.headers["X-LLM-Model"] == "qwen3:8b"
 
 
 @pytest.mark.parametrize(
@@ -247,7 +249,11 @@ def test_backends_status_when_both_are_ready():
     status = make_client(FakeBackends()).get("/v1/backends").json()
     assert status["modes"] == ["auto", "ollama", "openrouter"]
     assert status["ollama"] == {"available": True, "model": "qwen3:8b"}
-    assert status["openrouter"] == {"configured": True, "model": "vendor/model"}
+    assert status["openrouter"] == {
+        "configured": True,
+        "model": "vendor/model",
+        "requests_per_minute": 10,
+    }
 
 
 def test_concurrent_requests_share_one_probe():
@@ -304,4 +310,64 @@ def test_only_whitelisted_fields_are_forwarded():
 def test_invalid_max_tokens_setting_is_refused_at_startup(monkeypatch, value):
     monkeypatch.setenv("LLM_MAX_TOKENS", value)
     with pytest.raises(ValueError, match="LLM_MAX_TOKENS"):
+        Settings.from_env()
+
+
+# --------------------------------------------------------------------------- #
+# Limite de requêtes OpenRouter (OPENROUTER_RPM) : la clé de la prod publique est protégée
+# --------------------------------------------------------------------------- #
+
+
+def test_openrouter_requests_are_limited_per_minute():
+    backends, clock = FakeBackends(), Clock()
+    client = make_client(backends, clock=clock, rpm=2)
+    assert [chat(client, "openrouter").status_code for _ in range(3)] == [200, 200, 429]
+    assert backends.count("/chat/completions") == 2  # la 3e n'est jamais partie
+    clock.now = 60  # une minute plus tard, la fenêtre s'est vidée
+    assert chat(client, "openrouter").status_code == 200
+
+
+def test_limit_answer_is_readable_and_gives_the_wait():
+    clock = Clock()
+    client = make_client(FakeBackends(), clock=clock, rpm=1)
+    chat(client, "openrouter")
+    clock.now = 20
+    resp = chat(client, "openrouter")
+    assert resp.status_code == 429
+    assert resp.headers["Retry-After"] == "40"
+    assert "limite OpenRouter atteinte (1 requêtes/min)" in resp.json()["error"]["message"]
+
+
+def test_limit_also_covers_the_auto_fallback():
+    client = make_client(FakeBackends(ollama_up=False), rpm=1)
+    assert chat(client, "auto").headers["X-LLM-Backend"] == "openrouter"
+    assert chat(client, "auto").status_code == 429
+
+
+def test_limit_does_not_count_ollama_requests():
+    backends = FakeBackends()
+    client = make_client(backends, rpm=1)
+    assert all(chat(client, "ollama").status_code == 200 for _ in range(3))
+    assert chat(client, "openrouter").status_code == 200
+
+
+def test_zero_means_no_limit():
+    client = make_client(FakeBackends(), rpm=0)
+    assert all(chat(client, "openrouter").status_code == 200 for _ in range(15))
+
+
+def test_openrouter_answer_names_its_model():
+    resp = chat(make_client(FakeBackends()), "openrouter")
+    assert resp.headers["X-LLM-Model"] == "vendor/model"
+
+
+@pytest.mark.parametrize(("value", "expected"), [("", 10), ("0", 0), ("30", 30)])
+def test_rpm_is_read_from_the_environment(monkeypatch, value, expected):
+    monkeypatch.setenv("OPENROUTER_RPM", value)
+    assert Settings.from_env().openrouter_rpm == expected
+
+
+def test_negative_rpm_is_refused_at_startup(monkeypatch):
+    monkeypatch.setenv("OPENROUTER_RPM", "-1")
+    with pytest.raises(ValueError, match="OPENROUTER_RPM"):
         Settings.from_env()
