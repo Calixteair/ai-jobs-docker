@@ -288,7 +288,15 @@ L'application tient dans le dossier `app/`. Chaque module a une seule responsabi
 
 *Tableau 6 — Modules de l'application.*
 
-Chaque partie se teste sans navigateur, et **les calculs sont faits par MySQL** (filtres, agrégations, médianes) : l'application n'envoie que des `SELECT`.
+Chaque partie se teste sans navigateur, et **les calculs sont faits par MySQL** (filtres, agrégations, médianes) : l'application n'envoie que des `SELECT` et ne lit jamais le CSV. pandas ne sert qu'à transporter un résultat jusqu'au graphique. Le trajet d'une donnée est toujours le même :
+
+```
+filtres choisis ──► app.py ──► cache ──► queries.py ──► MySQL (WHERE, GROUP BY)
+                                                            │
+        page ◄── charts.py (figure) / analyses.py (texte) ◄── tableau de résultats
+```
+
+Ce découpage garde chaque changement local : modifier une requête ne touche pas l'affichage, changer un graphique ne touche pas le SQL.
 
 ### 6.2 Connexion à la base
 
@@ -296,17 +304,27 @@ Les paramètres arrivent par variables d'environnement (`DB_HOST`, `DB_USER`…)
 
 ### 6.3 Requêtes, filtres et cache
 
-Les six filtres forment un objet unique ; chaque requête reçoit la même clause `WHERE`, construite par une seule fonction. Les valeurs choisies passent en **paramètres liés**, jamais collées dans le texte SQL : aucune injection n'est possible. Les listes proposées dans les filtres sont lues dans la base.
+Les six filtres forment un objet unique, non modifiable ; chaque requête reçoit la même clause `WHERE`, construite par une seule fonction. Les filtres se combinent par `AND` (une offre doit les respecter tous), les valeurs d'un même filtre par `IN` (l'une ou l'autre). Les valeurs choisies passent en **paramètres liés**, jamais collées dans le texte SQL : seuls des noms de colonnes d'une liste fermée, écrite dans le code, entrent dans la requête, et aucune injection n'est possible. Les listes proposées dans les filtres sont lues dans la base.
 
-Chaque résultat est gardé en cache 10 minutes (500 résultats au plus). Mesuré dans les journaux : le premier affichage envoie 11 requêtes de 3 à 18 ms, un retour sur une sélection déjà vue n'en envoie aucune.
+MySQL n'a pas de fonction `MEDIAN()` : la médiane est calculée par **fonctions de fenêtre**. `ROW_NUMBER()` classe les salaires, `COUNT(*) OVER ()` les compte, et on garde le ou les rangs du milieu. Ces fonctions s'appliquent après le `WHERE` : la médiane suit donc les filtres.
+
+Streamlit réexécute tout le script à chaque clic. Pour ne pas réinterroger la base à chaque fois, chaque résultat est gardé en cache 10 minutes (500 résultats au plus). La clé est le nom de la requête et les filtres, aux valeurs triées : deux sélections identiques donnent le même résultat, quel que soit l'ordre des clics. Les données ne changent qu'à un réimport, et dix minutes bornent le temps pendant lequel un ancien résultat peut rester affiché ; après une panne, cache et connexion sont vidés. Mesuré dans les journaux du test T6 (`T6_filtres.txt`) : le premier affichage envoie 11 requêtes de 2 à 18 ms, un changement de filtre en envoie 9, et un retour sur une sélection déjà vue n'en envoie aucune.
 
 ### 6.4 Gestion des erreurs
 
-L'utilisateur ne voit jamais de trace d'erreur brute : variable manquante, base injoignable, tables absentes ou sélection vide ont chacune leur message, avec un bouton « Réessayer ». L'état de la connexion (« Base connectée — MySQL 8.4.13 ») est visible en permanence dans la barre latérale.
+L'utilisateur ne voit jamais de trace d'erreur brute. Chaque situation a son message :
+
+- **Variable d'environnement manquante** : « Configuration incomplète », avec le nom de la variable.
+- **Base injoignable au démarrage**, après les 5 tentatives : « Base de données injoignable », les commandes à lancer (`docker compose ps`, `docker compose logs db`) et un bouton « Réessayer ».
+- **Base arrêtée pendant l'utilisation** : le même message. Un `SELECT 1` à chaque affichage le détecte ; sans lui, la page afficherait encore « Base connectée » et d'anciens résultats venus du cache.
+- **Tables absentes ou requête en échec** : « Lecture des données impossible », avec le même bouton.
+- **Aucune offre pour les filtres choisis** : un avertissement ; les indicateurs affichent « — » plutôt qu'un zéro trompeur, et les graphiques ne sont pas tracés.
+
+L'état de la connexion est visible en permanence en haut de la barre latérale : « Base connectée — MySQL 8.4.13 » ou « Base non connectée », jamais les deux. Essai réel : `docker compose stop db` fait apparaître le message, puis `docker compose start db` et « Réessayer » rendent la page.
 
 [Figure 3 — à insérer : message « Base de données injoignable » affiché après `docker compose stop db`, avec le bouton « Réessayer »]
 
-> [À compléter par @mhmargaux]
+Les journaux sortent sur la sortie standard (`docker compose logs app`) : la connexion, une ligne par requête réellement envoyée à MySQL avec sa durée, et une ligne par page affichée avec les filtres actifs.
 
 ---
 
@@ -402,7 +420,7 @@ Le dashboard est une seule page, lue de haut en bas : présentation du projet et
 
 *Tableau 8 — Indicateurs clés.*
 
-La moyenne dépasse la médiane : quelques salaires élevés la tirent vers le haut, d'où l'intérêt d'afficher les deux. Les six filtres (pays, niveau d'expérience, secteur, mode de travail, catégorie de métier, métier) couvrent les cinq filtres imposés. Un filtre vide ne restreint rien, plusieurs valeurs d'un même filtre s'ajoutent, et les filtres se combinent entre eux. Toute la page suit les filtres, y compris le texte d'interprétation des analyses.
+La moyenne dépasse la médiane de 14 892 $ : quelques salaires élevés la tirent vers le haut, d'où l'intérêt d'afficher les deux. Les six filtres couvrent les cinq filtres imposés : pays (14 valeurs, « Global » compris), niveau d'expérience (4), secteur (12), mode de travail (3), catégorie de métier (12) et métier (25), sur six colonnes indexées dans la base (section 4). Un filtre vide ne restreint rien, plusieurs valeurs d'un même filtre s'ajoutent, et les filtres se combinent entre eux. Toute la page suit les filtres, y compris le texte d'interprétation des analyses ; seule la présentation décrit toujours le dataset entier.
 
 ![Figure 6 — Dashboard filtré sur Pays = France : 66 offres, indicateurs et graphiques recalculés](preuves/T6_filtre_france.png)
 
@@ -420,22 +438,41 @@ Chaque graphique porte comme titre la question à laquelle il répond.
 
 *Tableau 9 — Les cinq visualisations.*
 
-Les classements sont en barres horizontales (libellés longs lisibles), la répartition du télétravail en une barre de 100 %, qui compare mieux trois parts qu'un camembert. Un tableau repliable donne les valeurs sous chaque graphique.
+Choix de présentation :
+
+- **Barres horizontales** pour les classements : les libellés longs (métiers, compétences) se lisent sans être penchés ni coupés.
+- **Une barre de 100 % plutôt qu'un camembert** pour les modes de travail : trois parts se comparent mieux sur une même ligne que par des angles.
+- **Moyenne et médiane côte à côte** par niveau d'expérience : leur écart montre si quelques salaires élevés tirent la moyenne.
+- **Couleurs** : palette lisible par les daltoniens, déclinée pour le thème clair et le thème sombre. Une couleur suit ce qu'elle désigne : un mode de travail garde la sienne quand un filtre en retire un autre.
+- **Rien n'est lisible seulement au survol** : l'infobulle donne le détail (médiane, minimum, maximum, nombre d'offres), et un tableau repliable « Voir les données » donne les mêmes valeurs sous chaque graphique. Un seul axe de valeurs par graphique, et pas de zoom, qui n'apporte rien sur des barres.
 
 ### 9.4 Analyses originales
 
-Chaque analyse sépare quatre blocs : **Données**, **Traitement**, **Interprétation** et **À lire avec prudence**, pour que le lecteur sache toujours si une phrase vient des données, d'un calcul ou d'une conclusion.
+Deux questions que les cinq graphiques ne tranchent pas. Chaque analyse présente un graphique, puis quatre blocs séparés : **Données**, **Traitement**, **Interprétation** (encadrée) et **À lire avec prudence**. Le lecteur sait ainsi toujours si une phrase vient des données, d'un calcul ou d'une conclusion. Le texte d'interprétation n'est pas écrit à l'avance : il est construit à partir du résultat de la requête, suit les filtres, et dit quand une comparaison n'est plus possible.
 
-- **Les rôles LLM sont-ils mieux payés ?** Les cinq métiers marqués `is_llm_role` (327 offres) affichent 207 746 $ en moyenne contre 191 309 $, soit +8,6 %. L'écart est presque nul en Entry (+1,2 %) et tourne autour de 10 % à partir du niveau Mid.
-- **Quelles compétences vont avec les meilleurs salaires ?** Écart entre le salaire moyen des offres qui demandent la compétence et la moyenne générale, pour les compétences assez fréquentes. System Design (+27,7 %) et Prompt Engineering (+26,4 %) sont en tête ; mais une compétence signale surtout un métier, on ne peut pas en déduire qu'elle augmente un salaire.
+**Analyse 1 — Les rôles LLM sont-ils mieux payés que les autres ?**
+
+- *Données* : la colonne `is_llm_role` marque cinq métiers (LLM Engineer, Generative AI Engineer, Prompt Engineer, AI Agent Developer, RAG Engineer), soit 327 offres sur 1 500.
+- *Traitement* : salaire moyen et prime IA moyenne par type de rôle, puis par niveau d'expérience ; écart = (rôles LLM − autres rôles) / autres rôles.
+- *Résultat* : 207 746 $ contre 191 309 $, soit **+8,6 %**. L'écart existe à chaque niveau mais varie beaucoup : +1,2 % (Entry), +9,3 % (Mid), +11,8 % (Senior), +9,9 % (Lead). La prime IA va dans l'autre sens : 9,0 % pour les rôles LLM contre 11,4 % pour les autres.
+- *Interprétation* : dans ce dataset, l'avantage des rôles LLM est presque nul en début de carrière, puis tourne autour de 10 % à partir du niveau Mid. Le dataset ne dit pas comment la prime IA est calculée, ni si elle est comprise dans le salaire : un salaire plus élevé avec une prime plus faible n'est pas forcément contradictoire.
 
 [Figure 7 — à insérer : analyse n°1 (rôles LLM), graphique et zone d'interprétation]
 
+**Analyse 2 — Quelles compétences vont avec les meilleurs salaires ?**
+
+- *Données* : la table de liaison `job_skills` (9 428 lignes, environ six compétences par offre), jointe aux offres filtrées.
+- *Traitement* : salaire moyen des offres qui demandent la compétence, comparé au salaire moyen de toutes les offres retenues ; écart en %. Seules les compétences demandées par au moins une offre sur trente (et jamais moins de dix offres) sont gardées, car une moyenne sur quelques offres ne dit rien. Sans filtre, le seuil est de 50 offres et il reste 52 compétences sur 93. Le graphique trace les huit écarts les plus hauts et les huit plus bas, de part et d'autre de zéro ; le tableau les donne tous.
+- *Résultat* : System Design (+27,7 %), Prompt Engineering (+26,4 %) et RAG (+23,8 %) en tête ; Business Analysis (−31,1 %) en bas.
+- *Interprétation* : une compétence signale surtout un métier, et on ne peut pas en déduire qu'elle augmente un salaire. L'exemple le plus net : la compétence Prompt Engineering n'est demandée que par des offres de LLM Engineer (55 offres, 246 382 $ en moyenne), alors que le métier Prompt Engineer est parmi les trois moins bien payés (151 451 $).
+
+Avec un filtre étroit, le texte change de sens ou s'efface de lui-même. Sur les 7 offres « France + Senior », l'analyse 1 annonce un écart de −13,0 % (les rôles LLM y sont moins bien payés), et l'analyse 2 indique qu'il n'y a rien à comparer : aucune compétence n'atteint dix offres.
+
 ### 9.5 Limites affichées et fonctions IA
 
-Les limites du dataset (section 2.4) sont affichées dès l'accueil et rappelées sous les analyses ; leurs chiffres sont recalculés par un test d'intégration. Des fonctions IA complètent la page, toujours sur un clic ; elles sont décrites dans l'extension E2.
+La page ne laisse pas croire que ses résultats décrivent le marché réel. Les limites du dataset (section 2.4) sont affichées dès l'accueil et rappelées sous les analyses : dataset vraisemblablement généré (salaires plafonnés à 1,2 fois le maximum de la fourchette du métier), 58,4 % des offres datées de janvier à mars 2026 (aucun graphique ne compare 2025 et 2026 en nombre d'offres), années d'expérience sans lien avec le niveau (seul `experience_level` sert aux calculs), 82 offres « Global » affichées à part car ce n'est pas un pays. Ces trois chiffres sont recalculés sur la base par un test d'intégration à chaque PR : si le dataset change, le test échoue au lieu de laisser une phrase fausse sur la page.
 
-> [À compléter par @mhmargaux]
+Des fonctions IA complètent la page ; elles sont décrites dans l'extension E2. Côté application, elles suivent les règles du reste de la page : une réponse n'est générée que sur un clic, car Streamlit réexécute tout le script à chaque interaction et chaque clic relancerait sinon une génération de plusieurs secondes. Elle reste affichée tant que les filtres et le mode ne changent pas. Si l'IA est désactivée (`AI_ENABLED=false`), aucun bouton IA n'apparaît et aucune requête ne part ; si la gateway est absente ou ne répond pas à temps, seule la fonction demandée affiche un message, et le reste de la page est intact. Les tests d'interface vérifient chacun de ces cas.
 
 ---
 
@@ -779,10 +816,14 @@ Au passage à `qwen2.5:7b`, la gateway Kubernetes a continué d'utiliser l'ancie
 | Page affichant « Base connectée » après l'arrêt de MySQL | Connexion et résultats gardés en cache | `SELECT 1` à chaque affichage, cache vidé dès que la base ne répond plus |
 | Requêtes relancées pour une même sélection | L'ordre des clics changeait la clé de cache | Valeurs triées avant de former la clé |
 | Le petit modèle local répétait la même phrase en boucle | `qwen2.5:0.5b` avec une température de 0,2 | Température relevée à 0,5 et réponse limitée à 350 jetons |
+| Pas de médiane en SQL | MySQL n'a pas de fonction `MEDIAN()` | Fonctions de fenêtre (section 6.3), vérifiées contre pandas |
+| Moyennes légèrement différentes de celles de pandas (86,9698 au lieu de 86,969827…) | Sur des entiers, `AVG()` de MySQL renvoie un décimal arrondi à 4 décimales | Conversion en `DOUBLE` avant la moyenne |
+| Indicateurs tronqués sur un écran étroit (« 194 8… ») | Quatre colonnes de largeur égale | Rangée qui passe à la ligne : chaque indicateur garde sa largeur |
+| Tests d'interface qui s'influençaient entre eux | Le cache de Streamlit est commun à tout le processus de test | Caches vidés avant chaque test |
 
 *Tableau 20 — Difficultés de la partie application.*
 
-> [À compléter par @mhmargaux]
+La plupart de ces difficultés viennent du fonctionnement de Streamlit, qui réexécute tout le script à chaque clic : ce qui doit survivre d'un affichage à l'autre (connexion, résultats, réponses de l'IA) a dû être gardé explicitement, puis invalidé au bon moment.
 
 ### 11.3 Données
 
@@ -798,14 +839,19 @@ L'application répond au sujet : un dashboard Streamlit et une base MySQL dans d
 
 Le principal enseignement, côté conteneurisation, est qu'un conteneur « démarré » n'est pas un service « prêt » : la plupart de nos difficultés (ordre de démarrage, import non rejoué, configuration non relue, requêtes perdues pendant un arrêt de pod) venaient de cet écart, et les healthchecks, sondes et empreintes de configuration ont été nos principaux outils pour le combler.
 
+Côté application, le choix le plus utile a été de laisser tous les calculs à MySQL et de séparer l'interface du reste du code. Chaque requête a pu être vérifiée contre un calcul indépendant en pandas, et chaque phrase d'interprétation est recalculée à partir des données filtrées plutôt qu'écrite à l'avance : le dashboard ne peut pas afficher un texte qui contredit ses propres graphiques.
+
 ### 12.2 Améliorations possibles
 
 - Déployer la production Kubernetes automatiquement au même moment que la production Compose, au lieu du script manuel.
 - Alléger l'image de l'application (674 Mo, surtout pandas et Plotly).
 - Donner à l'application un utilisateur MySQL en lecture seule : elle n'envoie que des `SELECT`, mais son compte a tous les droits sur sa base.
 - Surveiller le modèle de secours (un appel de contrôle dans la CI aurait détecté plus tôt son retrait) et mesurer la qualité des réponses de l'IA sur un jeu de questions de référence.
+- Garder l'historique d'une conversation avec l'assistant : aujourd'hui, chaque question repart du seul contexte de la page.
+- Ajouter une analyse dans le temps à partir de `posting_period`, en proportions et non en nombre d'offres, à cause du déséquilibre entre 2025 et 2026.
+- Tester l'affichage dans un vrai navigateur (thème sombre, écran étroit), aujourd'hui vérifié à la main.
 
-> [À compléter par @OutSar et @mhmargaux : bilan et pistes de leurs parties]
+> [À compléter par @OutSar : bilan et pistes de sa partie]
 
 ---
 
