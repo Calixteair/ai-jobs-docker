@@ -43,7 +43,8 @@ class Settings:
     ollama_url: str = "http://ollama:11434"
     ollama_model: str = "qwen2.5:0.5b"
     openrouter_url: str = "https://openrouter.ai/api/v1"
-    openrouter_model: str = "qwen/qwen-2.5-7b-instruct"
+    # qwen-2.5-7b-instruct n'est plus servi par OpenRouter (404, décembre 2026) : même famille
+    openrouter_model: str = "qwen/qwen-2.5-72b-instruct"
     openrouter_key: str = ""
     probe_timeout: float = 1.5
     probe_ttl: float = 30.0

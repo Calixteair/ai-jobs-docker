@@ -235,7 +235,7 @@ Le premier modèle déployé était `qwen2.5-coder:7b`, une variante entraînée
 | `qwen2.5-coder:7b` | 20,9 s | réponse longue, une interprétation incohérente sur les salaires |
 | `qwen2.5:7b` (instruct) | **16,6 s** | comparaison juste et lisible |
 
-`qwen2.5:7b` a été retenu : plus rapide, plus juste sur du texte, et de la même famille que le modèle de secours sur OpenRouter (`qwen/qwen-2.5-7b-instruct`), donc des réponses homogènes quel que soit le chemin.
+`qwen2.5:7b` a été retenu : plus rapide, plus juste sur du texte, et de la même famille que le modèle de secours sur OpenRouter, donc des réponses homogènes quel que soit le chemin. Le secours visait d'abord `qwen/qwen-2.5-7b-instruct` ; OpenRouter a cessé de le servir en décembre 2026 (erreur 404 relevée sur le staging), il est remplacé par `qwen/qwen-2.5-72b-instruct`, même famille en plus grand, pour un coût négligeable sous la limite `OPENROUTER_RPM`.
 
 ### E2.4 Tests de l'intégration IA
 

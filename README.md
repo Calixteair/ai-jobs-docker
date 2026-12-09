@@ -165,7 +165,7 @@ suffisantes en local). Le fichier `.env` n'est jamais commité.
 | `LLM_MODE` | `auto` | Mode proposé par défaut dans le dashboard : `auto`, `ollama` ou `openrouter` |
 | `OLLAMA_URL` / `OLLAMA_MODEL` | `http://ollama:11434` / `qwen2.5:0.5b` | Modèle local utilisé par la gateway |
 | `OPENROUTER_API_KEY` | vide | Facultatif : active le secours OpenRouter |
-| `OPENROUTER_MODEL` | `qwen/qwen-2.5-7b-instruct` | Modèle utilisé sur OpenRouter |
+| `OPENROUTER_MODEL` | `qwen/qwen-2.5-72b-instruct` | Modèle utilisé sur OpenRouter |
 | `OPENROUTER_RPM` | `10` | Requêtes OpenRouter acceptées par minute par la gateway, tous utilisateurs confondus (`0` = illimité) |
 
 Une variable de base absente arrête Compose avec un message explicite (`Variable manquante, voir .env.example`).
@@ -209,7 +209,7 @@ fonctions IA de la page :
 | Environnement | Ollama | OpenRouter |
 |---|---|---|
 | Local (`compose.yaml`) | conteneur `ollama`, `qwen2.5:0.5b` (petit, sur CPU) | si une clé est mise dans `.env` |
-| Staging, prod Compose, prod Kubernetes | `qwen2.5:7b`, sur la machine du responsable devops, jointe par un réseau privé | `qwen/qwen-2.5-7b-instruct`, clé rangée dans OpenBao |
+| Staging, prod Compose, prod Kubernetes | `qwen2.5:7b`, sur la machine du responsable devops, jointe par un réseau privé | `qwen/qwen-2.5-72b-instruct`, clé rangée dans OpenBao |
 
 Le petit modèle local rend la stack autonome mais se trompe souvent (chiffres, lecture des filtres) ; les réponses
 fiables viennent du `qwen2.5:7b`, de la même famille que le modèle d'OpenRouter.
@@ -233,7 +233,7 @@ fiables viennent du `qwen2.5:7b`, de la même famille que le modèle d'OpenRoute
   et filtre ; 17 à 41 s pour un résumé ; plus d'une minute pour la toute première réponse (chargement du modèle).
   Sur le VPS avec `qwen2.5:7b` : environ 20 s pour une question.
 - **Désactivation** : `AI_ENABLED=false` dans `.env` (puis `docker compose up -d`) : aucune requête ne part et la
-  zone affiche « Assistant IA désactivé ». Gateway absente, 503, 429 ou délai dépassé (`LLM_TIMEOUT`, 60 s) :
+  zone affiche « Assistant IA désactivé ». Gateway absente, 503, 429 ou délai dépassé (`LLM_TIMEOUT`, 120 s) :
   message clair, le reste du dashboard n'est pas touché.
 
 ### Fonctionnement technique
