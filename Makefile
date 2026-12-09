@@ -38,8 +38,8 @@ format: venv ## Formate le code (ruff)
 	$(VENV)/bin/ruff check --fix .
 	$(VENV)/bin/ruff format .
 
-test: venv ## Lance les tests unitaires
-	$(VENV)/bin/pytest tests/unit --junitxml=report.xml
+test: venv ## Lance les tests unitaires, avec la couverture du code (seuil dans pyproject.toml)
+	$(VENV)/bin/pytest tests/unit --junitxml=report.xml --cov --cov-report=term --cov-report=xml:coverage.xml
 
 test-int: venv db-up ## Lance les tests d'intégration contre MySQL (démarre la base)
 	$(VENV)/bin/pytest tests/integration -m integration --junitxml=report-integration.xml
