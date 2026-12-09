@@ -84,9 +84,7 @@ class Clock:
         return self.now
 
 
-def make_client(
-    backends: FakeBackends, key="fake-key-for-tests", clock=None, rpm=10
-) -> TestClient:
+def make_client(backends: FakeBackends, key="fake-key-for-tests", clock=None, rpm=10) -> TestClient:
     settings = Settings(
         ollama_url=OLLAMA,
         ollama_model="qwen3:8b",
