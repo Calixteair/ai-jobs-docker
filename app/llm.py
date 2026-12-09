@@ -64,7 +64,8 @@ def load_config(env: dict[str, str] | None = None) -> LlmConfig:
     AI_ENABLED     false / 0 / non : assistant désactivé, aucune requête (défaut : activé)
     LLM_GATEWAY_URL  adresse de la gateway (défaut : http://gateway:8000, nom du service Compose)
     LLM_MODE       auto, ollama ou openrouter (défaut : auto)
-    LLM_TIMEOUT    secondes d'attente maximale entre deux morceaux de réponse (défaut : 60)
+    LLM_TIMEOUT    secondes d'attente maximale entre deux morceaux de réponse (défaut : 120,
+                   comme la gateway : le premier morceau attend le chargement du modèle)
     """
     env = os.environ if env is None else env
     enabled = env.get("AI_ENABLED", "true").strip().lower() not in FALSE_VALUES
@@ -72,7 +73,7 @@ def load_config(env: dict[str, str] | None = None) -> LlmConfig:
     if mode not in MODES:
         raise LlmError(f"LLM_MODE invalide (« {mode} ») : valeurs possibles {', '.join(MODES)}.")
     try:
-        timeout_s = float(env.get("LLM_TIMEOUT") or 60)
+        timeout_s = float(env.get("LLM_TIMEOUT") or 120)
     except ValueError:
         raise LlmError("LLM_TIMEOUT doit être un nombre de secondes.") from None
     if timeout_s <= 0:

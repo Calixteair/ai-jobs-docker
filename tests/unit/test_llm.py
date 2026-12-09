@@ -58,7 +58,7 @@ def test_defaults_target_the_gateway_service():
     config = llm.load_config({})
 
     assert config == llm.LlmConfig(
-        enabled=True, gateway_url="http://gateway:8000", mode="auto", timeout_s=60
+        enabled=True, gateway_url="http://gateway:8000", mode="auto", timeout_s=120
     )
 
 
