@@ -149,10 +149,11 @@ suffisantes en local). Le fichier `.env` n'est jamais commité.
 | `APP_PORT` | `8501` | Port de la machine hôte vers Streamlit |
 | `COMPOSE_PROFILES` | `ia` | `ia` démarre Ollama ; vide = pas d'IA locale |
 | `AI_ENABLED` | `true` | `false` désactive l'assistant du dashboard : aucune requête à la gateway |
-| `LLM_MODE` | `auto` | Mode demandé à la gateway par l'assistant : `auto`, `ollama` ou `openrouter` |
+| `LLM_MODE` | `auto` | Mode proposé par défaut dans le dashboard : `auto`, `ollama` ou `openrouter` |
 | `OLLAMA_URL` / `OLLAMA_MODEL` | `http://ollama:11434` / `qwen2.5:0.5b` | Modèle local utilisé par la gateway |
 | `OPENROUTER_API_KEY` | vide | Facultatif : active le secours OpenRouter |
 | `OPENROUTER_MODEL` | `qwen/qwen-2.5-7b-instruct` | Modèle utilisé sur OpenRouter |
+| `OPENROUTER_RPM` | `10` | Requêtes OpenRouter acceptées par minute par la gateway, tous utilisateurs confondus (`0` = illimité) |
 
 Une variable de base absente arrête Compose avec un message explicite (`Variable manquante, voir .env.example`).
 
@@ -169,21 +170,49 @@ L'application n'appelle jamais un modèle directement : elle passe par le servic
 
 - Le modèle réel est fixé côté gateway, pas par l'application : en local `qwen2.5:0.5b` (petit, tourne sur CPU),
   sur le VPS `qwen2.5:7b`, la même famille que le modèle d'OpenRouter.
-- `GET /v1/backends` donne l'état des deux backends ; l'en-tête `X-LLM-Backend` indique lequel a répondu.
+- `GET /v1/backends` donne l'état des deux backends ; les en-têtes `X-LLM-Backend` et `X-LLM-Model` indiquent
+  lequel a répondu, avec quel modèle.
+- **Protection de la clé OpenRouter** (la production est publique) : la gateway accepte au plus `OPENROUTER_RPM`
+  requêtes OpenRouter par minute (10 par défaut, `0` = illimité), secours du mode `auto` compris. Au-delà, elle
+  répond `429` avec `Retry-After`, sans appeler OpenRouter ; le dashboard affiche « Trop de requêtes envoyées à
+  OpenRouter : réessayez dans une minute ou choisissez Ollama ».
 - Seuls `messages`, `stream`, `temperature`, `top_p`, `max_tokens` et `stop` sont relayés, et `max_tokens`
   est plafonné (`LLM_MAX_TOKENS`, 1024 par défaut) : une clé OpenRouter ne peut pas servir à autre chose.
 - Sans IA, la gateway reste saine et répond 503 : le dashboard n'en dépend pas pour démarrer.
 
-**Dans le dashboard**, la zone « Assistant IA », en bas de page, propose deux actions :
+**Choix du backend.** Dans la barre latérale, section « Assistant IA », l'utilisateur choisit le mode, qui vaut
+pour toutes les fonctions IA de la page : **Ollama, secours OpenRouter** (`auto`, défaut, ou la valeur de
+`LLM_MODE`), **Ollama seul** ou **OpenRouter seul**. En dessous, l'état des deux backends (disponible,
+indisponible ou non configuré, et le modèle), lu sur `GET /v1/backends` et gardé 10 secondes ; gateway absente :
+« état des modèles inconnu », le reste de la page est intact. Si le mode choisi ne peut pas répondre, un message
+le dit avant même le clic (« Ollama indisponible : choisissez OpenRouter ou le mode avec secours »).
 
-- **Résumer la sélection** : un résumé en français des indicateurs, graphiques et analyses pour les filtres actifs ;
-- **Poser une question** libre sur ces mêmes résultats (500 caractères au plus).
+**Par où passe chaque réponse.** Sous chaque réponse : « via Ollama (qwen2.5:0.5b) », « via OpenRouter (…) », et,
+en mode `auto` quand Ollama n'a pas pu répondre, « via OpenRouter — secours, Ollama indisponible ».
+
+**Fonctions IA du dashboard**, toutes déclenchées par un bouton, jamais à l'affichage :
+
+| Où | Fonction | Ce que le modèle reçoit |
+|---|---|---|
+| Barre latérale | **Filtrer en langage naturel** (« postes seniors en France en télétravail ») | La demande (200 caractères au plus) et les valeurs possibles de chaque filtre, lues dans la base |
+| Sous les indicateurs clés | **Ce qu'il faut retenir** : trois puces | Les filtres actifs et les quatre indicateurs |
+| Sous les indicateurs clés (si un filtre est actif) | **Comparer au marché entier** : une ou deux phrases | Les indicateurs de la sélection et ceux de toutes les offres |
+| Sous chacun des 5 graphiques et des 2 analyses | **Expliquer ce graphique** : deux à quatre phrases | Les filtres actifs et le seul tableau de ce graphique |
+| Zone « Assistant IA », en bas de page | **Résumer la sélection** et **poser une question** libre (500 caractères au plus) | Un extrait de tous les résultats de la page |
+
+- **Filtre en langage naturel** : le modèle renvoie un JSON `{"pays": [...], "experience": [...], …}`. Chaque valeur
+  est comparée aux options lues dans la base (`queries.filter_options`) ; seules celles qui y figurent sont
+  cochées, le reste est jeté, et la page affiche les filtres appliqués. Aucun SQL n'est généré. Réponse illisible
+  ou rien de reconnu : « Je n'ai pas compris la demande ». Le petit modèle local se trompe souvent (il lit
+  « seniors » comme les métiers « Senior … » plutôt que le niveau d'expérience) : les filtres posés restent visibles
+  et modifiables.
 
 - Le modèle ne reçoit que les **résultats déjà calculés par MySQL** pour les filtres actifs (extrait borné à
   3 500 caractères), jamais la base ni le CSV. Sa réponse est seulement affichée : aucun SQL n'est généré ni exécuté.
-- Le prompt système est versionné dans [`app/prompts/assistant_systeme.txt`](app/prompts/assistant_systeme.txt).
+- Les prompts système sont versionnés dans [`app/prompts/`](app/prompts/) : `assistant_systeme.txt` (résumé,
+  question, explications) et `filtre_systeme.txt` (filtre en langage naturel).
 - Rien n'est généré à l'affichage de la page : seulement sur un clic. La réponse s'écrit au fil de l'eau et
-  reste affichée tant que les filtres ne changent pas. En local, sur CPU avec `qwen2.5:0.5b` : 4 à 7 s pour une
+  reste affichée tant que les filtres et le mode ne changent pas. En local, sur CPU avec `qwen2.5:0.5b` : 4 à 7 s pour une
   question, 17 à 41 s pour un résumé, plus d'une minute pour le tout premier (chargement du modèle).
   Ce petit modèle se trompe souvent : il rend la stack autonome, les réponses fiables viennent du `qwen2.5:7b` du VPS.
 - Chaque réponse porte la mention « réponse générée par un modèle de langage, peut contenir des erreurs ».

@@ -217,7 +217,7 @@ Les trois chiffres cités (1,2 ; 58,4 % ; 82) sont recalculés sur la base par u
 
 ### 9.7 Assistant IA
 
-En bas de page, une zone « Assistant IA » propose deux actions : **résumer la sélection** (indicateurs, graphiques et analyses pour les filtres actifs) et **poser une question** libre sur ces résultats. Cette section décrit la partie application ; la gateway, l'emplacement du modèle et le choix de `qwen2.5` sont dans la partie devops (Extension 2).
+L'IA est présente à plusieurs endroits de la page, toujours sur un clic. En bas de page, une zone « Assistant IA » propose de **résumer la sélection** (indicateurs, graphiques et analyses pour les filtres actifs) et de **poser une question** libre sur ces résultats. Dans le reste de la page, de petites fonctions portent chacune sur une partie précise des données (voir « Fonctions intégrées » ci-dessous). Cette section décrit la partie application ; la gateway, l'emplacement du modèle et le choix de `qwen2.5` sont dans la partie devops (Extension 2).
 
 **Trajet d'une demande.**
 
@@ -225,7 +225,7 @@ En bas de page, une zone « Assistant IA » propose deux actions : **résumer la
 clic ──► app.py ──► assistant.py : contexte = extrait des résultats déjà lus dans MySQL (cache)
                          │
                          ▼
-                    llm.py ──► gateway:8000 /v1/chat/completions (mode auto) ──► Ollama ou OpenRouter
+                    llm.py ──► gateway:8000 /v1/chat/completions (mode choisi) ──► Ollama ou OpenRouter
                          │
 page ◄── texte affiché au fil de l'eau (streaming), sans interprétation Markdown
 ```
@@ -238,15 +238,27 @@ page ◄── texte affiché au fil de l'eau (streaming), sans interprétation 
 | Consignes au modèle | Français, texte simple, uniquement les données fournies, dire quand elles ne suffisent pas, signaler les groupes de moins de 10 offres, pas de causalité, jamais de SQL ni de code | Limiter les réponses inventées et rappeler les limites du dataset (§9.6) |
 | Déclenchement | Uniquement sur un clic ; la réponse est gardée tant que les filtres ne changent pas | Streamlit réexécute tout le script à chaque interaction : sans cela, chaque clic relancerait une génération de plusieurs secondes |
 | Attente | Indicateur « L'assistant rédige sa réponse… », texte affiché au fil de l'eau | La première phrase apparaît avant la fin de la génération |
-| Mention | « Réponse générée par un modèle de langage, peut contenir des erreurs » au-dessus des boutons, et le backend qui a répondu (`ollama` ou `openrouter`) sous la réponse | Le modèle peut être local ou distant selon l'environnement |
+| Mention | « Réponse générée par un modèle de langage, peut contenir des erreurs » au-dessus des boutons, et sous chaque réponse « via Ollama (modèle) », « via OpenRouter (modèle) » ou, en mode auto, « via OpenRouter — secours, Ollama indisponible » | Le modèle peut être local ou distant, et l'utilisateur doit savoir lequel a répondu |
+| Choix du backend | Dans la barre latérale : « Ollama, secours OpenRouter » (défaut, ou `LLM_MODE`), « Ollama seul », « OpenRouter seul », avec l'état des deux backends (`GET /v1/backends`, gardé 10 s) | L'utilisateur décide si ses demandes peuvent sortir vers un service distant ; un mode indisponible est annoncé avant le clic |
+
+**Fonctions intégrées.** Chacune a son propre contexte, plus court que celui du résumé, et sa réponse est gardée dans `st.session_state` tant que les filtres et le mode ne changent pas.
+
+| Fonction | Où | Contexte envoyé | Réponse attendue |
+|---|---|---|---|
+| Expliquer ce graphique | Sous chacun des 5 graphiques et des 2 analyses | Filtres actifs + le seul tableau du graphique (mêmes extraits que le résumé) | 2 à 4 phrases : ce qu'il montre, le point marquant, une précaution |
+| Ce qu'il faut retenir | Sous les indicateurs clés | Filtres actifs + 4 indicateurs | 3 puces |
+| Comparer au marché entier | Sous les indicateurs, quand un filtre est actif | Indicateurs de la sélection + indicateurs sans filtre (une requête `kpis` de plus, en cache) | 1 ou 2 phrases |
+| Filtrer en langage naturel | Barre latérale, au-dessus des filtres | Valeurs possibles de chaque filtre (lues dans la base) + la demande, 200 caractères au plus | Un JSON `{filtre: [valeurs]}`, validé avant d'être appliqué |
 
 **Sécurité.**
 - **Pas de SQL généré.** Le modèle ne reçoit que des résultats déjà calculés ; sa réponse est seulement affichée, jamais exécutée. Un test vérifie qu'une réponse contenant `DROP TABLE jobs` n'envoie aucune requête à la base.
 - **Contexte borné.** 3 500 caractères pour les données, 500 pour la question, 60 par libellé ; la gateway plafonne en plus la longueur des réponses.
 - **Injection de consignes (prompt injection).** Les libellés du dataset et la question sont des données : retours à la ligne, caractères de contrôle et chevrons retirés, puis placés entre balises `<donnees>` et `<question>` que le prompt système désigne comme des données, jamais des instructions. Cela réduit le risque sans l'annuler : un modèle de langage peut toujours suivre une consigne glissée dans une question. L'impact reste limité, car le modèle n'a accès à rien d'autre que ce contexte, ne déclenche aucune action et ne voit aucun secret (la clé OpenRouter reste dans la gateway).
 - **Affichage.** La réponse est affichée telle quelle : ni lien, ni image, ni HTML, ni formule interprétés. Une image glissée dans une réponse ne peut donc pas faire charger une adresse externe par le navigateur.
+- **Filtre en langage naturel : liste blanche.** C'est la seule réponse du modèle qui a un effet. Elle n'est jamais exécutée : `assistant.parse_filters` lit le premier objet JSON, ne garde que les six clés connues et, pour chaque valeur, l'option de la base qui lui correspond (même texte sans tenir compte de la casse, ou nom court comme « Senior » pour « Senior (6-9 yrs) »). Une valeur absente de la base, une clé inconnue ou un JSON invalide sont jetés ; ce qui reste est une sélection que l'utilisateur aurait pu faire à la main. Les valeurs cochées passent ensuite, comme toutes les autres, en paramètres liés dans `queries.py`. Prompt séparé et versionné : `app/prompts/filtre_systeme.txt`.
+- **Coût d'OpenRouter.** La production est publique : la gateway limite les requêtes OpenRouter à `OPENROUTER_RPM` par minute (10 par défaut), secours compris, et répond 429 au-delà. Le dashboard affiche alors « Trop de requêtes envoyées à OpenRouter : réessayez dans une minute ou choisissez Ollama ».
 
-**Dégradation.** Avec `AI_ENABLED=false`, la zone affiche « Assistant IA désactivé » et aucune requête ne part. Gateway absente, 503 (aucun modèle joignable) ou délai dépassé : un message clair à la place de la réponse, le reste de la page est intact (testé avec `AppTest` pour chacun de ces cas).
+**Dégradation.** Avec `AI_ENABLED=false`, la zone affiche « Assistant IA désactivé », aucun bouton IA n'apparaît et aucune requête ne part (pas même l'état des backends). Gateway absente, 503 (aucun modèle joignable) ou délai dépassé : un message clair à la place de la réponse, le reste de la page est intact (testé avec `AppTest` pour chacun de ces cas).
 
 **Limites.**
 - **Hallucinations** : le modèle peut mal recopier un chiffre ou tirer une conclusion que les données ne permettent pas, surtout le petit modèle local (`qwen2.5:0.5b`, choisi pour tourner sur le processeur de n'importe quel poste). D'où la mention et le renvoi aux tableaux de la page.
@@ -254,6 +266,7 @@ page ◄── texte affiché au fil de l'eau (streaming), sans interprétation 
 - **Qualité du petit modèle local** : sur les mêmes données, `qwen2.5:0.5b` a d'abord répété la même phrase en boucle dans ses résumés ; la température est passée de 0,2 à 0,5 et la réponse limitée à 350 jetons, ce qui coupe court à une boucle. Il reste peu fiable : à la question « quel métier paie le mieux ? », il a répondu juste une fois (AI Solutions Architect, 251 577 $) et faux une autre (LLM Engineer). Ce modèle sert à rendre la stack autonome chez le correcteur, pas à produire des analyses ; la mention d'erreur possible n'est pas décorative.
 - **Contexte partiel** : le modèle ne voit qu'un extrait ; une question sur un métier absent des six premiers reçoit « les données ne permettent pas de répondre ».
 - **Pas de mémoire** : chaque question repart du contexte de la page, sans les échanges précédents.
+- **Filtre en langage naturel avec le petit modèle** : essayé le 9 décembre 2026 sur la stack locale avec « Je cherche des postes seniors en France en télétravail », `qwen2.5:0.5b` a répondu en 3 s et posé Pays = France et Métier = Senior Data Scientist, Senior ML Engineer : il a pris « seniors » pour des intitulés de métier et ignoré le télétravail. Les valeurs posées étaient valides (liste blanche) et affichées, donc faciles à corriger ; un modèle plus gros traduit mieux. Temps mesurés sur la même stack : « Ce qu'il faut retenir » 4 s, « Expliquer ce graphique » 8 à 10 s, « Comparer au marché entier » 4 à 5 s.
 
 ---
 
