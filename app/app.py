@@ -9,6 +9,7 @@ Lancement : streamlit run app/app.py
 
 import logging
 import time
+from dataclasses import replace
 
 import analyses
 import assistant
@@ -139,9 +140,17 @@ def show_figure(title: str, caption: str, figure, table: pd.DataFrame, columns: 
         )
 
 
-# Dernière réponse de l'assistant, gardée d'un affichage à l'autre avec les filtres pour
-# lesquels elle a été générée : un clic ailleurs ne relance pas de génération.
-ANSWER_KEY = "assistant_answer"
+# Réponses de l'IA, gardées d'un affichage à l'autre : emplacement (« assistant », « kpi »,
+# un graphique…) -> réponse. Chacune porte la signature (filtres, mode) pour laquelle elle a
+# été générée : un clic ailleurs ne relance pas de génération, et une réponse n'est plus
+# montrée quand les filtres ou le mode changent.
+ANSWERS_KEY = "ai_answers"
+# Résultat du filtre en langage naturel : filtres posés et par où la demande est passée
+NL_FILTER_KEY = "nl_filter_result"
+# Une réponse JSON de filtres tient en peu de jetons ; à température nulle, le modèle
+# s'écarte moins de la liste des valeurs permises.
+FILTER_MAX_TOKENS = 150
+FILTER_TEMPERATURE = 0.0
 
 
 def displayable(text: str) -> str:
@@ -153,19 +162,26 @@ def displayable(text: str) -> str:
     return escape_markdown(text).replace("$", "\\$")
 
 
+def via_caption(via: str) -> str:
+    """Légende sous une réponse : par où elle est passée, et qu'elle peut se tromper."""
+    return f"Réponse obtenue {displayable(via)}. Générée par un modèle : peut contenir des erreurs."
+
+
 def show_answer(answer: dict) -> None:
-    """Dernière réponse, réaffichée sans nouvelle génération."""
+    """Réponse gardée, réaffichée sans nouvelle génération."""
     show_text(f"**{escape_markdown(answer['title'])}**")
     with st.container(border=True):
         st.markdown(answer["text"])
-    st.caption(f"Réponse obtenue via la gateway IA (backend : {answer['backend']}).")
+    st.caption(via_caption(answer["via"]))
 
 
-def ask_assistant(config: llm.LlmConfig, title: str, prompt: list, filters) -> None:
-    """Génère une réponse en direct, puis la garde pour les affichages suivants.
+def ask_assistant(
+    config: llm.LlmConfig, title: str, prompt: list, slot: str, signature: tuple
+) -> None:
+    """Génère une réponse en direct, puis la garde dans son emplacement.
 
-    Une erreur de l'IA (absente, 503, délai dépassé) s'affiche en message : jamais de trace
-    d'erreur, et le reste de la page est déjà affiché au-dessus.
+    Une erreur de l'IA (absente, 503, 429, délai dépassé) s'affiche en message : jamais de
+    trace d'erreur, et le reste de la page n'est pas touché.
     """
     show_text(f"**{escape_markdown(title)}**")
     stream = llm.ChatStream(config, prompt)
@@ -174,29 +190,58 @@ def ask_assistant(config: llm.LlmConfig, title: str, prompt: list, filters) -> N
         with st.spinner("L'assistant rédige sa réponse…"), st.container(border=True):
             text = st.write_stream(displayable(chunk) for chunk in stream)
     except llm.LlmError as exc:
-        logger.warning("Assistant IA : %s", exc)
+        logger.warning("Assistant IA (%s) : %s", slot, exc)
         st.error(displayable(str(exc)))
         return
     if not text:
         st.warning("Le modèle a renvoyé une réponse vide : réessayez.")
         return
-    backend = escape_markdown(stream.backend or "inconnu")
     elapsed = time.perf_counter() - started
-    logger.info("Assistant IA : réponse de %s en %.1f s (%d car.)", backend, elapsed, len(text))
-    st.caption(f"Réponse obtenue via la gateway IA (backend : {backend}).")
-    st.session_state[ANSWER_KEY] = {
-        "filters": filters,
-        "title": title,
-        "text": text,
-        "backend": backend,
-    }
+    logger.info("Assistant IA (%s) : réponse %s en %.1f s", slot, stream.via, elapsed)
+    st.caption(via_caption(stream.via))
+    answers = st.session_state.setdefault(ANSWERS_KEY, {})
+    answers[slot] = {"signature": signature, "title": title, "text": text, "via": stream.via}
 
 
-def show_assistant(config: llm.LlmConfig, context: str, filters) -> None:
-    """Boutons de l'assistant : une génération ne part que sur un clic, jamais à l'affichage.
+def stored_answer(slot: str, signature: tuple) -> dict | None:
+    answer = st.session_state.get(ANSWERS_KEY, {}).get(slot)
+    return answer if answer and answer["signature"] == signature else None
 
-    Sans clic, la dernière réponse est réaffichée si elle porte sur les mêmes filtres.
+
+def ai_action(ai: dict, slot: str, label: str, title: str, prompt) -> None:
+    """Un bouton de fonction IA : la génération ne part que sur un clic, jamais à l'affichage.
+
+    `ai` regroupe la configuration (mode choisi compris) et la signature des réponses ;
+    `prompt` construit les messages au moment du clic seulement.
     """
+    if st.button(label, key=f"ai_{slot}", icon=":material/auto_awesome:"):
+        try:
+            messages = prompt()
+        except llm.LlmError as exc:  # prompt système illisible
+            st.error(displayable(str(exc)))
+            return
+        ask_assistant(ai["config"], title, messages, slot, ai["signature"])
+    elif answer := stored_answer(slot, ai["signature"]):
+        show_answer(answer)
+
+
+def explain_chart(ai: dict | None, key: str, title: str, table: pd.DataFrame) -> None:
+    """« Expliquer ce graphique » : le modèle ne reçoit que le tableau de ce graphique."""
+    if ai is None or table.empty:
+        return
+    ai_action(
+        ai,
+        f"explain_{key}",
+        "Expliquer ce graphique",
+        f"Explication : {title}",
+        lambda: assistant.messages(
+            assistant.chart_context(ai["filters"], key, table), task=assistant.chart_task(title)
+        ),
+    )
+
+
+def show_assistant(ai: dict, context: str) -> None:
+    """Zone du bas : résumé de la sélection ou question libre, réponse dans un seul emplacement."""
     summarize = st.button("Résumer la sélection", key="assistant_summary")
     # Formulaire : taper la question ne relance pas la page, seul le bouton l'envoie
     with st.form("assistant_form"):
@@ -216,11 +261,129 @@ def show_assistant(config: llm.LlmConfig, context: str, filters) -> None:
         except llm.LlmError as exc:  # prompt système illisible
             st.error(displayable(str(exc)))
             return
-        ask_assistant(config, title, prompt, filters)
+        ask_assistant(ai["config"], title, prompt, "assistant", ai["signature"])
+    elif answer := stored_answer("assistant", ai["signature"]):
+        show_answer(answer)
+
+
+def describe_selection(found: dict[str, list[str]]) -> str:
+    return " ; ".join(
+        f"{FILTER_LABELS[name]} = {', '.join(values)}" for name, values in found.items()
+    )
+
+
+def current_filters() -> dict[str, list[str]]:
+    """Filtres cochés, lus dans st.session_state avant l'affichage des listes de choix."""
+    return {
+        name: st.session_state[filter_key(name)]
+        for name in FILTER_LABELS
+        if st.session_state.get(filter_key(name))
+    }
+
+
+def apply_natural_filter(config: llm.LlmConfig, request: str, options: dict) -> None:
+    """Demande en langage naturel -> filtres cochés, valeurs de la base uniquement.
+
+    Appelé avant les listes de choix : leurs valeurs peuvent encore être changées dans
+    st.session_state. Les filtres non reconnus sont vidés : la demande remplace la sélection.
+    """
+    try:
+        stream = llm.ChatStream(
+            config,
+            assistant.filter_messages(request, options),
+            max_tokens=FILTER_MAX_TOKENS,
+            temperature=FILTER_TEMPERATURE,
+        )
+        with st.spinner("Lecture de la demande…"):
+            text = "".join(stream)
+    except llm.LlmError as exc:
+        logger.warning("Filtre en langage naturel : %s", exc)
+        st.error(displayable(str(exc)))
+        return
+    found = assistant.parse_filters(text, options)
+    logger.info("Filtre en langage naturel %s : %d filtre(s) reconnu(s)", stream.via, len(found))
+    if not found:
+        st.warning(
+            "Je n'ai pas compris la demande : aucun filtre reconnu. Reformulez-la, ou "
+            "choisissez les filtres ci-dessous."
+        )
+        st.caption(via_caption(stream.via))
+        return
+    for name in FILTER_LABELS:
+        st.session_state[filter_key(name)] = found.get(name, [])
+    st.session_state[NL_FILTER_KEY] = {"found": found, "via": stream.via}
+
+
+def natural_filter(config: llm.LlmConfig, options: dict) -> None:
+    """Champ « Filtrer en langage naturel », au-dessus des listes de choix."""
+    with st.form("nl_filter_form"):
+        request = st.text_input(
+            "Filtrer en langage naturel",
+            max_chars=assistant.MAX_REQUEST_CHARS,
+            placeholder="Ex. : postes seniors en France en télétravail",
+            key="nl_filter_request",
+        )
+        sent = st.form_submit_button(
+            "Appliquer", key="nl_filter_apply", icon=":material/auto_awesome:"
+        )
+    if sent and not request.strip():
+        st.warning("Écrivez une demande avant de l'envoyer.")
+    elif sent:
+        apply_natural_filter(config, request, options)
+    # Résultat montré tant que les filtres sont ceux qu'il a posés
+    result = st.session_state.get(NL_FILTER_KEY)
+    if result and result["found"] == current_filters():
+        st.success("Filtres appliqués : " + displayable(describe_selection(result["found"])))
+        st.caption(via_caption(result["via"]))
+
+
+@st.cache_data(ttl=10, show_spinner=False)
+def backends_status(_config: llm.LlmConfig, gateway_url: str) -> llm.BackendsStatus | None:
+    """État des deux backends, gardé dix secondes ; None si la gateway ne répond pas.
+
+    Clé de cache : l'adresse de la gateway. Une gateway absente ne coûte donc qu'un essai
+    de connexion toutes les dix secondes, pas un par clic.
+    """
+    try:
+        return llm.fetch_status(_config)
+    except llm.LlmError:
+        return None
+
+
+def status_lines(status: llm.BackendsStatus) -> list[str]:
+    ollama = ":green[disponible]" if status.ollama_available else ":red[indisponible]"
+    lines = [f"Ollama : {ollama} ({displayable(status.ollama_model)})"]
+    if status.openrouter_configured:
+        limit = f", {status.openrouter_rpm} requêtes/min au plus" if status.openrouter_rpm else ""
+        lines.append(
+            f"OpenRouter : :green[disponible] ({displayable(status.openrouter_model)}{limit})"
+        )
     else:
-        answer = st.session_state.get(ANSWER_KEY)
-        if answer and answer["filters"] == filters:
-            show_answer(answer)
+        lines.append("OpenRouter : :gray[non configuré]")
+    return lines
+
+
+def choose_mode(config: llm.LlmConfig) -> llm.LlmConfig:
+    """Choix du backend par l'utilisateur, avec l'état des deux, dans la barre latérale.
+
+    Le mode choisi vaut pour toutes les fonctions IA de la page. Défaut : LLM_MODE.
+    """
+    mode = st.radio(
+        "Modèle utilisé",
+        llm.MODES,
+        index=llm.MODES.index(config.mode),
+        format_func=llm.MODE_LABELS.get,
+        key="llm_mode",
+        help="Le secours passe par OpenRouter seulement si Ollama ne répond pas.",
+    )
+    status = backends_status(config, config.gateway_url)
+    if status is None:
+        st.caption("État des modèles inconnu : gateway IA injoignable.")
+    else:
+        st.caption("  \n".join(status_lines(status)))
+        if not status.usable(mode):
+            st.warning(llm.UNAVAILABLE[mode])
+    return replace(config, mode=mode)
 
 
 # --------------------------------------------------------------------------- #
@@ -348,16 +511,49 @@ with connection_status.container():
     st.success(f"Base connectée — MySQL {db.server_version(engine)}")
     st.caption(f"{config.host}:{config.port} · base `{config.database}`")
 
-st.sidebar.header("Filtres")
-st.sidebar.caption("Un filtre laissé vide ne restreint rien. Les filtres se combinent entre eux.")
-selection = {
-    name: st.sidebar.multiselect(label, options[name], key=filter_key(name), placeholder="Tous")
-    for name, label in FILTER_LABELS.items()
-}
+# Deux emplacements : les filtres en haut, l'assistant IA en dessous. L'assistant est rempli
+# d'abord, car le filtre en langage naturel a besoin du mode choisi.
+filters_box = st.sidebar.container()
+ai_box = st.sidebar.container()
+
+try:
+    llm_config = llm.load_config()
+except llm.LlmError as exc:
+    llm_config = None
+    llm_config_error = str(exc)
+
+with ai_box:
+    st.header("Assistant IA")
+    if llm_config is None:
+        st.caption("Assistant IA mal configuré : voir en bas de page.")
+    elif not llm_config.enabled:
+        st.caption("Assistant IA désactivé.")
+    else:
+        # Mode choisi par l'utilisateur : vaut pour toutes les fonctions IA de la page
+        llm_config = choose_mode(llm_config)
+ai_ready = llm_config is not None and llm_config.enabled
+
+with filters_box:
+    st.header("Filtres")
+    st.caption("Un filtre laissé vide ne restreint rien. Les filtres se combinent entre eux.")
+    if ai_ready:
+        natural_filter(llm_config, options)
+    selection = {
+        name: st.multiselect(label, options[name], key=filter_key(name), placeholder="Tous")
+        for name, label in FILTER_LABELS.items()
+    }
+    st.button("Réinitialiser les filtres", on_click=reset_filters, key="reset_filters")
 # Valeurs triées : « USA puis France » et « France puis USA » désignent les mêmes offres et
 # doivent donner la même clé de cache.
 filters = queries.Filters(**{name: sorted(values) for name, values in selection.items()})
-st.sidebar.button("Réinitialiser les filtres", on_click=reset_filters)
+active_filters = {FILTER_LABELS[name]: values for name, values in selection.items() if values}
+# Tout ce dont les fonctions IA ont besoin ; None = IA désactivée ou mal configurée.
+# Une réponse gardée n'est réaffichée que pour la même signature (mêmes filtres, même mode).
+ai = (
+    {"config": llm_config, "filters": active_filters, "signature": (filters, llm_config.mode)}
+    if ai_ready
+    else None
+)
 
 # --------------------------------------------------------------------------- #
 # Présentation (issue #27) : contexte, source et limites du dataset
@@ -416,6 +612,34 @@ with st.container(horizontal=True, wrap=True, horizontal_alignment="distribute",
     for label, value in kpi_values.items():
         st.metric(label, value, width="content")
 
+if ai and nb_offres:
+    left, right = st.columns(2, gap="large")
+    with left:
+        ai_action(
+            ai,
+            "kpi",
+            "Ce qu'il faut retenir",
+            "Ce qu'il faut retenir",
+            lambda: assistant.messages(
+                assistant.kpi_context(active_filters, kpi), task=assistant.KEY_FACTS_TASK
+            ),
+        )
+    if active_filters:
+        with right:
+            # Indicateurs sans filtre : une requête de plus, en cache comme les autres
+            ai_action(
+                ai,
+                "compare",
+                "Comparer au marché entier",
+                "La sélection face au marché entier",
+                lambda: assistant.messages(
+                    assistant.compare_context(
+                        active_filters, kpi, read(queries.kpis, queries.Filters()).iloc[0]
+                    ),
+                    task=assistant.COMPARE_TASK,
+                ),
+            )
+
 # --------------------------------------------------------------------------- #
 # Visualisations (issue #30) : cinq graphiques, tous recalculés sur les offres filtrées
 # --------------------------------------------------------------------------- #
@@ -443,6 +667,7 @@ if nb_offres:
             by_job,
             {"metier": "Métier"} | SALARY_COLUMNS,
         )
+        explain_chart(ai, "by_job", "Quels métiers paient le plus ?", by_job)
     with right:
         show_chart(
             "Où les salaires sont-ils les plus élevés ?",
@@ -451,6 +676,7 @@ if nb_offres:
             by_country,
             {"pays": "Pays"} | SALARY_COLUMNS,
         )
+        explain_chart(ai, "by_country", "Où les salaires sont-ils les plus élevés ?", by_country)
         show_chart(
             "Sur site, hybride ou à distance ?",
             "Part des offres par mode de travail.",
@@ -463,6 +689,7 @@ if nb_offres:
                 "salaire_moyen": "Salaire moyen ($)",
             },
         )
+        explain_chart(ai, "remote_work", "Sur site, hybride ou à distance ?", remote_work)
 
     left, right = st.columns(2, gap="large")
     with left:
@@ -477,6 +704,7 @@ if nb_offres:
                 "part_offres_pct": "Part des offres (%)",
             },
         )
+        explain_chart(ai, "skills", "Quelles compétences sont les plus demandées ?", skills)
     with right:
         show_chart(
             "Combien l'expérience rapporte-t-elle ?",
@@ -485,6 +713,7 @@ if nb_offres:
             by_experience,
             {"niveau_experience": "Niveau d'expérience"} | SALARY_COLUMNS,
         )
+        explain_chart(ai, "by_experience", "Combien l'expérience rapporte-t-elle ?", by_experience)
 
 # --------------------------------------------------------------------------- #
 # Analyses originales (issues #41, #42, #43) : une question, puis ce qui vient des
@@ -508,6 +737,7 @@ if nb_offres:
     question = "1. Les rôles LLM sont-ils mieux payés que les autres ?"
     nb_llm = int(llm_overall.loc[llm_overall["role_llm"], "nb_offres"].sum())
     role_names = {is_llm: name for is_llm, (name, _) in charts.ROLE_SERIES.items()}
+    llm_overall_named = llm_overall.assign(type_role=llm_overall["role_llm"].map(role_names))
     st.markdown(f"#### {question}")
     left, right = st.columns(2, gap="large")
     with left:
@@ -524,6 +754,7 @@ if nb_offres:
                 "prime_ia_moyenne": "Prime IA moyenne (%)",
             },
         )
+        explain_chart(ai, "llm", question, llm_overall_named)
     with right:
         show_reading(
             data=(
@@ -563,6 +794,7 @@ if nb_offres:
                 "ecart_pct": "Écart à la moyenne (%)",
             },
         )
+        explain_chart(ai, "by_skill", question, by_skill)
     with right:
         show_reading(
             data=(
@@ -592,36 +824,30 @@ if nb_offres:
 # Assistant IA (issues #76, #77) : résumé et questions sur les résultats ci-dessus
 # --------------------------------------------------------------------------- #
 
-active_filters = {FILTER_LABELS[name]: values for name, values in selection.items() if values}
-
 st.subheader("Assistant IA")
 st.caption(
     "Réponse générée par un modèle de langage, peut contenir des erreurs : vérifiez les "
     "chiffres dans les graphiques et tableaux ci-dessus. Le modèle ne lit que les résultats "
     "affichés pour les filtres actifs ; il n'interroge jamais la base."
 )
-try:
-    llm_config = llm.load_config()
-except llm.LlmError as exc:
-    llm_config = None
-    st.warning(f"**Assistant IA mal configuré.** {displayable(str(exc))}")
-
-if llm_config and not llm_config.enabled:
+if llm_config is None:
+    st.warning(f"**Assistant IA mal configuré.** {displayable(llm_config_error)}")
+elif not llm_config.enabled:
     # Aucune requête vers la gateway (AI_ENABLED=false)
     st.info("Assistant IA désactivé. Le reste du tableau de bord n'est pas concerné.")
-elif llm_config and not nb_offres:
+elif not nb_offres:
     st.info("Aucune offre ne correspond aux filtres : il n'y a rien à résumer.")
-elif llm_config:
+else:
     results = {
         "by_job": by_job,
         "by_country": by_country,
         "remote_work": remote_work,
         "skills": skills,
         "by_experience": by_experience,
-        "llm": llm_overall.assign(type_role=llm_overall["role_llm"].map(role_names)),
+        "llm": llm_overall_named,
         "by_skill": by_skill,
     }
-    show_assistant(llm_config, assistant.build_context(active_filters, kpi, results), filters)
+    show_assistant(ai, assistant.build_context(active_filters, kpi, results))
 
 # Une ligne par affichage complet, après les lignes « Requête … » des requêtes réellement
 # envoyées à MySQL : si elle est seule, toute la page est venue du cache.
