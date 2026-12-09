@@ -14,7 +14,9 @@
 
 Application Web d'analyse du marché de l'emploi IA (1 500 offres, 25 colonnes) : un dashboard
 **Streamlit** qui lit une base **MySQL**, les deux dans des conteneurs distincts orchestrés par
-**Docker Compose**. Un assistant IA optionnel passe par une **gateway LLM** (Ollama local, OpenRouter en secours).
+**Docker Compose**. Une IA facultative est intégrée au dashboard (explication des graphiques, points clés,
+filtre en langage naturel, questions libres) ; elle passe par une **gateway LLM** : Ollama, avec OpenRouter
+en secours, au choix de l'utilisateur.
 
 | Pastille | Ce qu'elle indique |
 |---|---|
@@ -31,13 +33,14 @@ Application Web d'analyse du marché de l'emploi IA (1 500 offres, 25 colonnes) 
 2. [Arrêter, réinitialiser, reconstruire](#2-arrêter-réinitialiser-reconstruire)
 3. [Architecture](#3-architecture)
 4. [Configuration (`.env`)](#4-configuration-env)
-5. [Assistant IA (gateway LLM)](#5-assistant-ia-gateway-llm)
+5. [IA dans le dashboard (gateway LLM)](#5-ia-dans-le-dashboard-gateway-llm)
 6. [Tests](#6-tests)
 7. [Environnements en ligne](#7-environnements-en-ligne)
 8. [Kubernetes (bonus)](#8-kubernetes-bonus)
 9. [Organisation du dépôt](#9-organisation-du-dépôt)
 10. [Dépannage](#10-dépannage)
-11. [Contribuer](#11-contribuer)
+11. [Nouveautés](#11-nouveautés)
+12. [Contribuer](#12-contribuer)
 
 ---
 
@@ -65,7 +68,7 @@ y importe les 1 500 offres. L'application attend que la base soit prête (health
 > conteneur Ollama et télécharge un petit modèle. La première fois, compter **9 à 16 minutes**
 > selon la connexion (image Ollama de 5 Go + modèle de 400 Mo), puis tout reste en cache.
 > Pour un démarrage rapide sans IA, mettre `COMPOSE_PROFILES=` dans `.env` : le dashboard fonctionne
-> normalement, seul l'assistant est indisponible.
+> normalement, seules les fonctions IA sont indisponibles.
 
 Raccourcis équivalents (si `make` est installé) : `make up` (démarre en arrière-plan et attend que tout soit sain),
 `make ps`, `make logs`, `make down`. `make help` liste toutes les commandes.
@@ -79,7 +82,10 @@ Raccourcis équivalents (si `make` est installé) : `make up` (démarre en arri�
   salaire par niveau d'expérience ; chacun avec son tableau de données ;
 - **2 analyses originales** avec leur interprétation et leurs limites : les rôles LLM sont-ils mieux payés,
   et quelles compétences vont avec les salaires les plus hauts ;
-- **un assistant IA** (facultatif) qui résume la sélection ou répond à une question sur ces résultats ([§5](#5-assistant-ia-gateway-llm)).
+- **des fonctions IA** (facultatives), chacune sur un bouton : filtre en langage naturel, « Ce qu'il faut retenir »
+  sur les indicateurs, comparaison au marché entier, « Expliquer ce graphique » sous chaque graphique, et une zone
+  de questions libres en bas de page. L'utilisateur choisit le modèle (Ollama ou OpenRouter) et voit toujours
+  lequel a répondu ([§5](#5-ia-dans-le-dashboard-gateway-llm)).
 
 Tout suit les filtres. Si la base ne répond plus, la page affiche un message clair et un bouton « Réessayer ».
 
@@ -128,9 +134,9 @@ flowchart LR
 
 | Service | Rôle | Image | Port publié |
 |---|---|---|---|
-| `app` | Dashboard Streamlit : lit la base, affiche KPI, filtres et graphiques | construite : `python:3.12-slim` + code de `app/` | **8501** |
+| `app` | Dashboard Streamlit : lit la base, affiche KPI, filtres, graphiques et fonctions IA | construite : `python:3.12-slim` + code de `app/` | **8501** |
 | `db` | MySQL 8.4 avec le schéma et les données importées | construite : `mysql:8.4` + CSV nettoyé + scripts d'initialisation | aucun |
-| `gateway` | Point d'entrée unique vers les modèles de langage | construite : `python:3.12-slim` + `gateway/` | aucun |
+| `gateway` | Point d'entrée unique vers les modèles de langage (Ollama, OpenRouter), limite le coût d'OpenRouter | construite : `python:3.12-slim` + `gateway/` | aucun |
 | `ollama` | Petit modèle local (profil `ia`, facultatif) | `ollama/ollama:0.40.11` | aucun |
 
 Points clés :
@@ -164,40 +170,13 @@ suffisantes en local). Le fichier `.env` n'est jamais commité.
 
 Une variable de base absente arrête Compose avec un message explicite (`Variable manquante, voir .env.example`).
 
-## 5. Assistant IA (gateway LLM)
+## 5. IA dans le dashboard (gateway LLM)
 
-L'application n'appelle jamais un modèle directement : elle passe par le service `gateway`
-(API compatible OpenAI, `POST http://gateway:8000/v1/chat/completions`), en choisissant un **mode** dans le champ `model`.
+L'IA est **facultative** : sans elle, le dashboard fonctionne à l'identique. Rien n'est généré à l'affichage de la
+page, uniquement sur un clic, et chaque réponse porte la mention « générée par un modèle de langage, peut contenir
+des erreurs ».
 
-| Mode | Comportement |
-|---|---|
-| `auto` (défaut) | Ollama s'il répond, sinon OpenRouter |
-| `ollama` | Ollama uniquement ; s'il est indisponible, réponse 503 |
-| `openrouter` | OpenRouter directement (nécessite `OPENROUTER_API_KEY`) |
-
-- Le modèle réel est fixé côté gateway, pas par l'application : en local `qwen2.5:0.5b` (petit, tourne sur CPU),
-  sur le VPS `qwen2.5:7b`, la même famille que le modèle d'OpenRouter.
-- `GET /v1/backends` donne l'état des deux backends ; les en-têtes `X-LLM-Backend` et `X-LLM-Model` indiquent
-  lequel a répondu, avec quel modèle.
-- **Protection de la clé OpenRouter** (la production est publique) : la gateway accepte au plus `OPENROUTER_RPM`
-  requêtes OpenRouter par minute (10 par défaut, `0` = illimité), secours du mode `auto` compris. Au-delà, elle
-  répond `429` avec `Retry-After`, sans appeler OpenRouter ; le dashboard affiche « Trop de requêtes envoyées à
-  OpenRouter : réessayez dans une minute ou choisissez Ollama ».
-- Seuls `messages`, `stream`, `temperature`, `top_p`, `max_tokens` et `stop` sont relayés, et `max_tokens`
-  est plafonné (`LLM_MAX_TOKENS`, 1024 par défaut) : une clé OpenRouter ne peut pas servir à autre chose.
-- Sans IA, la gateway reste saine et répond 503 : le dashboard n'en dépend pas pour démarrer.
-
-**Choix du backend.** Dans la barre latérale, section « Assistant IA », l'utilisateur choisit le mode, qui vaut
-pour toutes les fonctions IA de la page : **Ollama, secours OpenRouter** (`auto`, défaut, ou la valeur de
-`LLM_MODE`), **Ollama seul** ou **OpenRouter seul**. En dessous, l'état des deux backends (disponible,
-indisponible ou non configuré, et le modèle), lu sur `GET /v1/backends` et gardé 10 secondes ; gateway absente :
-« état des modèles inconnu », le reste de la page est intact. Si le mode choisi ne peut pas répondre, un message
-le dit avant même le clic (« Ollama indisponible : choisissez OpenRouter ou le mode avec secours »).
-
-**Par où passe chaque réponse.** Sous chaque réponse : « via Ollama (qwen2.5:0.5b) », « via OpenRouter (…) », et,
-en mode `auto` quand Ollama n'a pas pu répondre, « via OpenRouter — secours, Ollama indisponible ».
-
-**Fonctions IA du dashboard**, toutes déclenchées par un bouton, jamais à l'affichage :
+### Ce que l'utilisateur peut faire
 
 | Où | Fonction | Ce que le modèle reçoit |
 |---|---|---|
@@ -207,27 +186,71 @@ en mode `auto` quand Ollama n'a pas pu répondre, « via OpenRouter — secours,
 | Sous chacun des 5 graphiques et des 2 analyses | **Expliquer ce graphique** : deux à quatre phrases | Les filtres actifs et le seul tableau de ce graphique |
 | Zone « Assistant IA », en bas de page | **Résumer la sélection** et **poser une question** libre (500 caractères au plus) | Un extrait de tous les résultats de la page |
 
-- **Filtre en langage naturel** : le modèle renvoie un JSON `{"pays": [...], "experience": [...], …}`. Chaque valeur
-  est comparée aux options lues dans la base (`queries.filter_options`) ; seules celles qui y figurent sont
-  cochées, le reste est jeté, et la page affiche les filtres appliqués. Aucun SQL n'est généré. Réponse illisible
-  ou rien de reconnu : « Je n'ai pas compris la demande ». Le petit modèle local se trompe souvent (il lit
-  « seniors » comme les métiers « Senior … » plutôt que le niveau d'expérience) : les filtres posés restent visibles
-  et modifiables.
+Les réponses s'écrivent au fil de l'eau et restent affichées tant que les filtres et le modèle choisi ne changent pas.
 
-- Le modèle ne reçoit que les **résultats déjà calculés par MySQL** pour les filtres actifs (extrait borné à
-  3 500 caractères), jamais la base ni le CSV. Sa réponse est seulement affichée : aucun SQL n'est généré ni exécuté.
-- Les prompts système sont versionnés dans [`app/prompts/`](app/prompts/) : `assistant_systeme.txt` (résumé,
-  question, explications) et `filtre_systeme.txt` (filtre en langage naturel).
-- Rien n'est généré à l'affichage de la page : seulement sur un clic. La réponse s'écrit au fil de l'eau et
-  reste affichée tant que les filtres et le mode ne changent pas. En local, sur CPU avec `qwen2.5:0.5b` : 4 à 7 s pour une
-  question, 17 à 41 s pour un résumé, plus d'une minute pour le tout premier (chargement du modèle).
-  Ce petit modèle se trompe souvent : il rend la stack autonome, les réponses fiables viennent du `qwen2.5:7b` du VPS.
-- Chaque réponse porte la mention « réponse générée par un modèle de langage, peut contenir des erreurs ».
-- **Désactivation** : `AI_ENABLED=false` dans `.env` (puis `docker compose up -d`) : la zone affiche
-  « Assistant IA désactivé » et aucune requête ne part. Si la gateway est absente, renvoie 503 ou ne répond pas
-  à temps (`LLM_TIMEOUT`, 60 s par défaut), la zone affiche un message clair ; le reste du dashboard n'est pas touché.
-- Côté application, le client est [`app/llm.py`](app/llm.py) (comme `db.py` pour MySQL) et le contexte
-  [`app/assistant.py`](app/assistant.py). Variables lues par l'app : `LLM_GATEWAY_URL`, `AI_ENABLED`, `LLM_MODE`, `LLM_TIMEOUT`.
+### Choisir le modèle, et savoir lequel a répondu
+
+Dans la barre latérale, section « Assistant IA », l'utilisateur choisit le backend, valable pour toutes les
+fonctions IA de la page :
+
+| Choix | Comportement |
+|---|---|
+| **Ollama, secours OpenRouter** (défaut) | Ollama s'il répond, sinon OpenRouter |
+| **Ollama seul** | Ollama uniquement ; s'il est indisponible, message clair et rien n'est envoyé ailleurs |
+| **OpenRouter seul** | OpenRouter directement (nécessite `OPENROUTER_API_KEY`) |
+
+- Sous le choix, l'**état des deux backends** en direct : disponible, indisponible ou non configuré, avec le modèle.
+  Si le choix ne peut pas répondre, un message le dit avant même le clic (« Ollama indisponible : choisissez
+  OpenRouter ou le mode avec secours »).
+- **Sous chaque réponse**, d'où elle vient : « via Ollama (qwen2.5:7b) », « via OpenRouter (…) », ou
+  « via OpenRouter — secours, Ollama indisponible ».
+- Le défaut se règle avec `LLM_MODE` (`auto`, `ollama` ou `openrouter`).
+
+| Environnement | Ollama | OpenRouter |
+|---|---|---|
+| Local (`compose.yaml`) | conteneur `ollama`, `qwen2.5:0.5b` (petit, sur CPU) | si une clé est mise dans `.env` |
+| Staging, prod Compose, prod Kubernetes | `qwen2.5:7b`, sur la machine du responsable devops, jointe par un réseau privé | `qwen/qwen-2.5-7b-instruct`, clé rangée dans OpenBao |
+
+Le petit modèle local rend la stack autonome mais se trompe souvent (chiffres, lecture des filtres) ; les réponses
+fiables viennent du `qwen2.5:7b`, de la même famille que le modèle d'OpenRouter.
+
+### Sécurité et limites
+
+- Le modèle ne reçoit que des **résultats déjà calculés par MySQL** pour les filtres actifs, bornés en taille
+  (3 500 caractères pour le résumé), jamais la base ni le CSV. **Aucun SQL n'est généré ni exécuté.**
+- **Filtre en langage naturel** : le modèle renvoie un JSON `{"pays": [...], "experience": [...], …}` ; chaque valeur
+  est comparée aux options lues dans la base (`queries.filter_options`), seules celles qui y figurent sont cochées,
+  le reste est jeté. Réponse illisible ou rien de reconnu : « Je n'ai pas compris la demande ». Les filtres posés
+  restent visibles et modifiables.
+- Libellés et questions sont nettoyés et placés entre balises dans le prompt ; les réponses sont affichées
+  échappées (ni lien, ni image, ni HTML interprétés). Les prompts système sont versionnés dans
+  [`app/prompts/`](app/prompts/) (`assistant_systeme.txt`, `filtre_systeme.txt`).
+- **Protection de la clé OpenRouter** (la production est publique) : la gateway accepte au plus `OPENROUTER_RPM`
+  requêtes OpenRouter par minute (10 par défaut, `0` = illimité), secours compris. Au-delà, elle répond `429`
+  sans appeler OpenRouter, et le dashboard affiche « Trop de requêtes envoyées à OpenRouter : réessayez dans une
+  minute ou choisissez Ollama ». `max_tokens` est aussi plafonné (`LLM_MAX_TOKENS`, 1024).
+- Temps mesurés en local sur CPU avec `qwen2.5:0.5b` : 3 à 10 s pour les explications, points clés, comparaison
+  et filtre ; 17 à 41 s pour un résumé ; plus d'une minute pour la toute première réponse (chargement du modèle).
+  Sur le VPS avec `qwen2.5:7b` : environ 20 s pour une question.
+- **Désactivation** : `AI_ENABLED=false` dans `.env` (puis `docker compose up -d`) : aucune requête ne part et la
+  zone affiche « Assistant IA désactivé ». Gateway absente, 503, 429 ou délai dépassé (`LLM_TIMEOUT`, 60 s) :
+  message clair, le reste du dashboard n'est pas touché.
+
+### Fonctionnement technique
+
+L'application n'appelle jamais un modèle directement : elle passe par le service `gateway` (FastAPI, API
+compatible OpenAI, `POST http://gateway:8000/v1/chat/completions`), avec le mode choisi dans le champ `model`
+(`auto`, `ollama` ou `openrouter`).
+
+- Le modèle réel est fixé côté gateway (`OLLAMA_MODEL`, `OPENROUTER_MODEL`), pas par l'application.
+- `GET /v1/backends` donne l'état des deux backends et la limite OpenRouter ; les en-têtes `X-LLM-Backend` et
+  `X-LLM-Model` disent qui a répondu, avec quel modèle.
+- Seuls `messages`, `stream`, `temperature`, `top_p`, `max_tokens` et `stop` sont relayés : une clé OpenRouter
+  ne peut pas servir à autre chose.
+- Sans backend, la gateway reste saine et répond 503 : le dashboard n'en dépend pas pour démarrer.
+- Côté application : le client est [`app/llm.py`](app/llm.py) (comme `db.py` pour MySQL), les contextes et le
+  filtre en langage naturel sont dans [`app/assistant.py`](app/assistant.py). Variables lues par l'app :
+  `LLM_GATEWAY_URL`, `AI_ENABLED`, `LLM_MODE`, `LLM_TIMEOUT`.
 
 ## 6. Tests
 
@@ -235,7 +258,7 @@ en mode `auto` quand Ollama n'a pas pu répondre, « via OpenRouter — secours,
 |---|---|
 | `make venv` | Crée l'environnement Python de développement (une fois) |
 | `make lint` | Style du code (ruff) |
-| `make test` | Tests unitaires (nettoyage, requêtes, graphiques, analyses, gateway) et tests d'interface du dashboard (`streamlit.testing.AppTest`) |
+| `make test` | Tests unitaires (nettoyage, requêtes, graphiques, analyses, client IA, gateway et sa limite OpenRouter) et tests d'interface du dashboard, fonctions IA comprises, avec une gateway simulée (`streamlit.testing.AppTest`) |
 | `make test-int` | Tests d'intégration contre un vrai MySQL : schéma, import, et chaque requête du dashboard comparée au même calcul fait en pandas |
 | `make test-persistence` | **T7** : écrit une donnée, `down` / `up`, vérifie qu'elle est toujours là |
 | `make smoke` | **T1 à T5** sur la stack complète construite depuis zéro, puis suppression ; vérifie aussi l'**IA indisponible** : sans Ollama ni clé OpenRouter, la gateway reste saine et répond 503 (modes `ollama` et `auto`), le dashboard répond toujours 200 |
@@ -288,6 +311,8 @@ flowchart LR
 
 - Un merge par le bouton de GitHub n'est **pas** déployé : seuls les commits signés par le bot de revue
   ou par le responsable devops partent en staging, et seul un tag signé part en production.
+- L'IA y utilise `qwen2.5:7b` (Ollama sur la machine du responsable devops, jointe par un réseau privé), avec
+  OpenRouter en secours quand cette machine est éteinte ([§5](#5-ia-dans-le-dashboard-gateway-llm)).
 - Les mots de passe de la base et la clé OpenRouter sont rangés dans un gestionnaire de secrets (OpenBao)
   sur le VPS ; ils ne sont ni dans le dépôt ni dans Jenkins.
 - Détails : [`docs/VPS_SETUP.md`](docs/VPS_SETUP.md).
@@ -368,9 +393,22 @@ make k8s-down     # supprime le cluster et ses données
 | `app` ne démarre pas, `db` « unhealthy » | Import en échec | `docker compose logs db`, puis `docker compose down -v && docker compose up --build` |
 | Page bloquée sur « Please wait… » derrière un proxy | WebSockets non relayés | Activer le support WebSocket du reverse proxy |
 | `ReadTimeoutError … files.pythonhosted.org` pendant le build | Réseau lent ou filtré vers PyPI | Relancer `docker compose build` ; derrière un proxy, configurer le proxy de Docker |
-| Assistant IA « indisponible » | Ollama pas encore prêt, ou profil `ia` désactivé | `docker compose ps ollama` ; le dashboard reste utilisable |
+| Fonctions IA « indisponibles » | Ollama pas encore prêt, ou profil `ia` désactivé | `docker compose ps ollama` ; le dashboard reste utilisable |
+| « Ollama indisponible : choisissez OpenRouter… » | « Ollama seul » choisi alors qu'Ollama ne répond pas | Choisir « Ollama, secours OpenRouter » (avec une clé) ou attendre Ollama |
+| « OpenRouter n'est pas configuré » | Aucune `OPENROUTER_API_KEY` | Mettre une clé dans `.env`, ou choisir Ollama |
+| « Trop de requêtes envoyées à OpenRouter » | Limite `OPENROUTER_RPM` atteinte | Attendre une minute, choisir Ollama, ou relever `OPENROUTER_RPM` |
 
-## 11. Contribuer
+## 11. Nouveautés
+
+| Version | Contenu |
+|---|---|
+| **v1.3.0** (rendu) | **IA intégrée au dashboard** : filtre en langage naturel, « Ce qu'il faut retenir », comparaison au marché, « Expliquer ce graphique », questions libres ; choix du modèle (Ollama, secours OpenRouter) et origine de chaque réponse ; limite de coût OpenRouter. **Tests** : preuves T1 à T8, reconstruction T8 et test IA de bout en bout dans la CI. **Kubernetes** : Job d'import idempotent, tests de résilience et de persistance. README revu après un essai à blanc. |
+| **v1.1.0** | Dashboard complet (filtres, indicateurs, 5 graphiques, 2 analyses, cache, gestion des erreurs), import de la base au démarrage et requêtes SQL, gateway LLM en production (`qwen2.5:7b`), seconde production Kubernetes. |
+| **v1.0.0** | Socle Docker : Dockerfile de l'application, Compose complet (application + MySQL), CI Jenkins (tests, smoke T1 à T5, scans), déploiement signé du staging et de la production. |
+
+Historique complet : [tags](https://github.com/Calixteair/ai-jobs-docker/tags) et [pull requests](https://github.com/Calixteair/ai-jobs-docker/pulls?q=is%3Apr+is%3Amerged).
+
+## 12. Contribuer
 
 Branches `feature/<issue>-<titre>` → PR vers `dev` (staging) → PR de release vers `main` (production).
 Conventions, revue et CI : [`CONTRIBUTING.md`](CONTRIBUTING.md). Cadrage et planning :
