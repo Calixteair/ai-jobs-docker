@@ -258,7 +258,7 @@ compatible OpenAI, `POST http://gateway:8000/v1/chat/completions`), avec le mode
 |---|---|
 | `make venv` | Crée l'environnement Python de développement (une fois) |
 | `make lint` | Style du code (ruff) |
-| `make test` | Tests unitaires (nettoyage, requêtes, graphiques, analyses, client IA, gateway et sa limite OpenRouter) et tests d'interface du dashboard, fonctions IA comprises, avec une gateway simulée (`streamlit.testing.AppTest`) |
+| `make test` | Tests unitaires (nettoyage, requêtes, graphiques, analyses, client IA, gateway et sa limite OpenRouter) et tests d'interface du dashboard, fonctions IA comprises, avec une gateway simulée (`streamlit.testing.AppTest`). Mesure aussi la **couverture du code** (`app/`, `gateway/`, `pipeline/`) : 97 % au rendu, échec sous 90 % |
 | `make test-int` | Tests d'intégration contre un vrai MySQL : schéma, import, et chaque requête du dashboard comparée au même calcul fait en pandas |
 | `make test-persistence` | **T7** : écrit une donnée, `down` / `up`, vérifie qu'elle est toujours là |
 | `make smoke` | **T1 à T5** sur la stack complète construite depuis zéro, puis suppression ; vérifie aussi l'**IA indisponible** : sans Ollama ni clé OpenRouter, la gateway reste saine et répond 503 (modes `ollama` et `auto`), le dashboard répond toujours 200 |

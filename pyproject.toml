@@ -17,3 +17,13 @@ pythonpath = ["pipeline", "app", "gateway"]
 markers = [
     "integration: tests nécessitant une base MySQL démarrée (make db-up)",
 ]
+
+# Couverture mesurée par make test (pytest-cov) sur le code first-party. Seuil sous le niveau
+# actuel (97 % au rendu) : il signale un recul net sans bloquer pour quelques lignes.
+[tool.coverage.run]
+source = ["app", "gateway", "pipeline"]
+
+[tool.coverage.report]
+fail_under = 90
+skip_covered = true
+show_missing = true
