@@ -49,7 +49,7 @@ def test_context_is_built_from_the_query_results():
 
     assert f"- Métier 0 : offres 12 ; salaire moyen 300{NBSP}000{NBSP}$" in context
     # Six métiers au plus, signalés comme un extrait
-    assert "(6 sur 12)" in context
+    assert "(extrait : les 6 premières lignes sur 12)" in context
     assert "Métier 5" in context
     assert "Métier 6" not in context
 
@@ -170,6 +170,34 @@ def test_chart_context_holds_only_its_table():
     assert context.startswith("Filtres actifs : Pays = France.")
     assert "Salaire annuel par métier" in context
     assert "Indicateurs" not in context  # ni KPI ni autre graphique
+
+
+def test_chart_context_holds_the_whole_table():
+    """Le graphique affiche toutes les lignes : son explication doit les avoir toutes."""
+    context = assistant.chart_context({}, "by_job", BY_JOB)
+
+    assert f"(tableau complet, {len(BY_JOB)} lignes)" in context
+    assert "extrait" not in context
+    for job in BY_JOB["metier"]:
+        assert job in context
+
+
+def test_chart_context_of_skill_gaps_matches_the_chart():
+    """Ce graphique ne trace que les premières et les dernières compétences : mêmes lignes."""
+    many = pd.DataFrame(
+        {
+            "competence": [f"S{i}" for i in range(40)],
+            "nb_offres": [20] * 40,
+            "salaire_moyen": [200000.0] * 40,
+            "ecart_pct": [20.0 - i for i in range(40)],
+        }
+    )
+    context = assistant.chart_context({}, "by_skill", many)
+    side = assistant.SKILLS_PER_SIDE
+
+    assert f"{2 * side} lignes sur 40" in context
+    assert f"- S{side - 1} :" in context and f"- S{40 - side} :" in context
+    assert f"- S{side} :" not in context
 
 
 def test_chart_context_is_bounded():
