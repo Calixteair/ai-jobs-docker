@@ -2,29 +2,37 @@
 
 <div align="center">
 
-**ESIEA — Promotion 4A**
+**ESIEA — École d'ingénieurs du monde numérique**
 
-# AI Jobs Market 2025–2026 — Projet Docker
+Promotion 4A · Module de virtualisation et conteneurisation
 
-Application conteneurisée d'analyse du marché de l'emploi en IA
+<br><br>
 
-<br>
+# AI Jobs Market 2025–2026
+
+## Projet Docker — rapport
+
+Application conteneurisée d'analyse du marché de l'emploi en intelligence artificielle
+
+<br><br>
 
 **Membres du groupe**
 
-Calixte Reymond (@Calixteair) — conteneurisation, CI/CD, IA, Kubernetes
+Calixte Reymond — conteneurisation, CI/CD, IA, Kubernetes
 
-Sarra Jerbi (@OutSar) — données, base MySQL, requêtes
+Sarra Jerbi — données, base MySQL, requêtes
 
-Margaux Henry (@mhmargaux) — application Streamlit, dashboard
+Margaux Henry — application Streamlit, dashboard
 
 <br>
 
 **Enseignant** : [à compléter]
 
-**Année universitaire** : 2026–2027
+<br>
 
-Dépôt : `github.com/Calixteair/ai-jobs-docker` — version du rendu : v1.2.0
+Année universitaire 2026–2027 · Décembre 2026
+
+Dépôt : `github.com/Calixteair/ai-jobs-docker` · version rendue : v1.2.0
 
 </div>
 
@@ -553,10 +561,10 @@ Chaque pull request est testée automatiquement par Jenkins, sur un serveur de l
 
 [Figure 11 — à insérer : vue du pipeline d'un build de `dev` dans Jenkins, toutes les étapes vertes]
 
-Trois choix à expliquer :
+Trois choix méritent une explication :
 
 - **Les builds de PR tournent sans aucun identifiant** : une PR malveillante peut exécuter du code dans la CI, mais ne peut ni publier d'image ni déployer.
-- **Isolation des builds.** Les tests tournent dans un Docker isolé (Docker-in-Docker). Deux builds simultanés partageaient au départ le même nom de projet Compose, donc les mêmes conteneurs et le même volume ; chaque exécuteur a maintenant son nom de projet, ses ports et son étiquette d'image (`IMAGE_TAG`), pour que le `--rmi all` de T8 ne supprime pas les images d'un autre build.
+- **Isolation des builds.** Les tests tournent dans un Docker dédié à la CI, et chaque build a ses propres noms de conteneurs, ports et images : deux builds simultanés ne peuvent pas se supprimer leurs données (difficulté rencontrée, voir 11.1).
 - **T8 n'est pas lancé sur les PR** : sans cache, il ajoute environ une minute et demie, alors que les smoke tests prouvent déjà T1. Il tourne là où l'on livre.
 
 ---
@@ -593,7 +601,7 @@ flowchart LR
 
 *Figure 12 — Chaîne de livraison, de la pull request à la production.*
 
-Nos choix, et leurs raisons :
+Nos choix :
 
 - **Images construites une seule fois** par la CI et publiées sur un registre privé (Harbor), avec un tag par commit : le serveur déploie exactement l'image testée, et revenir en arrière revient à redéployer le tag précédent.
 - **Signatures vérifiées sur le serveur.** Seul un commit signé par le bot de revue ou par le responsable devops part en staging, et seul un tag signé part en production. C'est `stack-sync`, sur le serveur, qui vérifie la signature avant de déployer : un compte GitHub ou Jenkins compromis ne suffit pas à mettre du code en production. Une fusion faite avec le bouton de GitHub n'est donc pas déployée.
@@ -735,7 +743,6 @@ Les images construites par Compose sont chargées dans le nœud (`kind load dock
 - **Job d'import sans copie de la logique** : il utilise l'image de la base et le même script que Compose, dirigé vers le Service `mysql`, et ne peut donc pas diverger. Base complète, il ne fait rien ; base vidée ou abîmée, il réimporte. Comme un Job terminé ne se relance pas, il est supprimé puis rejoué à chaque déploiement.
 - **Deux répliques de l'application**, et des **pods durcis** : non root, système de fichiers en lecture seule, aucune capacité Linux, aucun jeton d'API monté.
 - **Arrêt propre** : Kubernetes envoie l'arrêt au pod en même temps qu'il le retire du Service ; au premier essai, 8 requêtes sur 122 ont échoué. Un délai de 5 s avant l'arrêt (`preStop`) supprime la coupure.
-- **`enableServiceLinks: false`** : pour un Service nommé `mysql`, Kubernetes injectait `MYSQL_PORT=tcp://…`, que l'image MySQL interprétait à tort.
 
 ### E3.4 Validation
 
