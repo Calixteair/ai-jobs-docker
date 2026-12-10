@@ -330,7 +330,7 @@ L'utilisateur ne voit jamais de trace d'erreur brute. Chaque situation a son mes
 
 L'état de la connexion est visible en permanence en haut de la barre latérale : « Base connectée — MySQL 8.4.13 » ou « Base non connectée », jamais les deux. Essai réel : `docker compose stop db` fait apparaître le message, puis `docker compose start db` et « Réessayer » rendent la page.
 
-[Figure 3 — à insérer : message « Base de données injoignable » affiché après `docker compose stop db`, avec le bouton « Réessayer »]
+![Figure 3 — Base arrêtée (`docker compose stop db`) : message clair et bouton « Réessayer », sans trace d'erreur](preuves/fig_base_injoignable.png)
 
 Les journaux sortent sur la sortie standard (`docker compose logs app`) : la connexion, une ligne par requête réellement envoyée à MySQL avec sa durée, et une ligne par page affichée avec les filtres actifs.
 
@@ -465,7 +465,7 @@ Deux questions que les cinq graphiques ne tranchent pas. Chaque analyse présent
 - *Résultat* : 207 746 $ contre 191 309 $, soit **+8,6 %**. L'écart existe à chaque niveau mais varie beaucoup : +1,2 % (Entry), +9,3 % (Mid), +11,8 % (Senior), +9,9 % (Lead). La prime IA va dans l'autre sens : 9,0 % pour les rôles LLM contre 11,4 % pour les autres.
 - *Interprétation* : dans ce dataset, l'avantage des rôles LLM est presque nul en début de carrière, puis tourne autour de 10 % à partir du niveau Mid. Le dataset ne dit pas comment la prime IA est calculée, ni si elle est comprise dans le salaire : un salaire plus élevé avec une prime plus faible n'est pas forcément contradictoire.
 
-[Figure 7 — à insérer : analyse n°1 (rôles LLM), graphique et zone d'interprétation]
+![Figure 7 — Analyse n° 1 : les rôles LLM sont-ils mieux payés ? Graphique, traitement et interprétation](preuves/fig_analyse_llm.png)
 
 **Analyse 2 — Quelles compétences vont avec les meilleurs salaires ?**
 
@@ -627,11 +627,13 @@ L'IA est **facultative** et ne se déclenche que sur un clic : sans elle, le das
 
 Dans la barre latérale, l'utilisateur **choisit le backend** : « Ollama, secours OpenRouter » (par défaut), « Ollama seul » ou « OpenRouter seul », avec l'état des deux backends en direct. **Sous chaque réponse**, un libellé indique d'où elle vient : « via Ollama (qwen2.5:7b) » ou « via OpenRouter — secours, Ollama indisponible ». L'utilisateur décide ainsi si ses demandes peuvent sortir vers un service distant, et sait toujours quel modèle a répondu.
 
-[Figure 13 — à insérer : barre latérale avec le choix du modèle et l'état des backends, et une réponse « Ce qu'il faut retenir » avec son libellé « via … »]
+![Figure 13a — Choix du modèle dans la barre latérale et état des deux backends](preuves/fig_ia_choix_modele.png)
 
-[Figure 14 — à insérer : filtre en langage naturel « postes seniors en France en télétravail » et les trois filtres posés (Pays = France, Niveau = Senior (6-9 yrs), Mode = Fully Remote)]
+![Figure 13b — « Ce qu'il faut retenir » : réponse juste, avec son libellé « via Ollama (qwen2.5:7b) »](preuves/fig_ia_retenir_ollama.png)
 
-[Figure 15 — à insérer : « Expliquer ce graphique » sous le graphique des salaires par métier]
+![Figure 14 — Filtre en langage naturel : « postes seniors en France en télétravail » devient Pays = France, Niveau = Senior (6-9 yrs), Mode = Fully Remote, et les indicateurs suivent](preuves/fig_ia_filtre_nl.png)
+
+![Figure 15 — « Expliquer ce graphique » sous le graphique des salaires par niveau d'expérience, via OpenRouter](preuves/fig_ia_expliquer.png)
 
 ### E2.2 Pourquoi une gateway
 
