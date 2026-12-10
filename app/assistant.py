@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pandas as pd
+from charts import SKILLS_PER_SIDE
 from formatting import format_int, format_pct, format_score, format_signed_pct, format_usd
 from llm import LlmError
 
@@ -114,13 +115,14 @@ def clean(value: object, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
-def rows_kept(table: pd.DataFrame, section: Section) -> pd.DataFrame:
-    if len(table) <= section.rows:
+def rows_kept(table: pd.DataFrame, section: Section, rows: int | None = None) -> pd.DataFrame:
+    rows = section.rows if rows is None else rows
+    if len(table) <= rows:
         return table
     if section.both_ends:
-        half = section.rows // 2
-        return pd.concat([table.head(half), table.tail(section.rows - half)])
-    return table.head(section.rows)
+        half = rows // 2
+        return pd.concat([table.head(half), table.tail(rows - half)])
+    return table.head(rows)
 
 
 def describe_row(row: pd.Series, label: str) -> str:
@@ -136,11 +138,23 @@ def describe_row(row: pd.Series, label: str) -> str:
 SECTIONS_BY_KEY = {section.key: section for section in SECTIONS}
 
 
-def describe_section(table: pd.DataFrame | None, section: Section) -> list[str]:
+def describe_section(
+    table: pd.DataFrame | None, section: Section, rows: int | None = None
+) -> list[str]:
+    """Titre puis une ligne par résultat (au plus `rows`, section.rows par défaut).
+
+    Un extrait est annoncé comme tel au modèle : sans cela, il décrit l'extrait comme le
+    graphique entier (« six métiers » quand le graphique en montre 25).
+    """
     if table is None or table.empty:
         return []
-    kept = rows_kept(table, section)
-    more = f" ({len(kept)} sur {len(table)})" if len(kept) < len(table) else ""
+    kept = rows_kept(table, section, rows)
+    if len(kept) == len(table):
+        more = f" (tableau complet, {len(table)} lignes)"
+    elif section.both_ends:
+        more = f" (extrait : les premières et les dernières, {len(kept)} lignes sur {len(table)})"
+    else:
+        more = f" (extrait : les {len(kept)} premières lignes sur {len(table)})"
     return [f"{section.title}{more} :"] + [
         describe_row(row, section.label) for _, row in kept.iterrows()
     ]
@@ -192,8 +206,16 @@ def bounded(context: str) -> str:
 def chart_context(
     active_filters: dict[str, list[str]], key: str, table: pd.DataFrame | None
 ) -> str:
-    """Contexte d'un seul graphique : les filtres, puis le tableau de ce graphique."""
-    lines = [describe_filters(active_filters)] + describe_section(table, SECTIONS_BY_KEY[key])
+    """Contexte d'un seul graphique : les filtres, puis les lignes que ce graphique trace.
+
+    Toutes les lignes, et pas l'extrait du résumé : avec les 6 premiers métiers sur 25, le
+    modèle décrivait « un graphique de six métiers » et se trompait sur le moins payé. Seul
+    le graphique des compétences et salaires se limite aux SKILLS_PER_SIDE premières et
+    dernières compétences (charts.skill_salary_gap_chart) : le modèle reçoit les mêmes.
+    """
+    section = SECTIONS_BY_KEY[key]
+    rows = 2 * SKILLS_PER_SIDE if section.both_ends else len(table) if table is not None else 0
+    lines = [describe_filters(active_filters)] + describe_section(table, section, rows)
     return bounded("\n".join(lines))
 
 
