@@ -26,7 +26,7 @@ Margaux Henry — application Streamlit, dashboard
 
 <br>
 
-**Enseignant** : [à compléter]
+**Enseignant** : M. Zouhaier Touati
 
 <br>
 
@@ -559,7 +559,7 @@ Chaque pull request est testée automatiquement par Jenkins, sur un serveur de l
 
 *Tableau 11 — Étapes du pipeline Jenkins.*
 
-[Figure 11 — à insérer : vue du pipeline d'un build de `dev` dans Jenkins, toutes les étapes vertes]
+![Figure 11 — Pipeline Jenkins de la branche `dev` : toutes les étapes vertes sur les derniers builds (environ 9 min 30 par build, déploiement du staging compris), rapport de couverture archivé](preuves/fig_jenkins_pipeline.png)
 
 Trois choix méritent une explication :
 
