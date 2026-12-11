@@ -32,7 +32,7 @@ Margaux Henry — application Streamlit, dashboard
 
 Année universitaire 2026–2027 · Décembre 2026
 
-Dépôt : `github.com/Calixteair/ai-jobs-docker` · version rendue : v1.2.0
+Dépôt : `github.com/Calixteair/ai-jobs-docker` · version rendue : v1.2.1
 
 </div>
 
@@ -76,7 +76,7 @@ Comment livrer une application d'analyse faite de plusieurs services (une interf
 
 ### 1.3 Organisation de l'équipe
 
-Le travail a été découpé en trois zones : données et base (Sarra Jerbi), application et dashboard (Margaux Henry), conteneurisation, intégration continue, déploiement et IA (Calixte Reymond). Toute modification passe par une pull request vers la branche `dev`, testée automatiquement avant d'être fusionnée. Trois versions jalonnent le projet : v1.0.0 (socle Docker et intégration continue), v1.1.0 (dashboard complet) et v1.2.0, la version rendue.
+Le travail a été découpé en trois zones : données et base (Sarra Jerbi), application et dashboard (Margaux Henry), conteneurisation, intégration continue, déploiement et IA (Calixte Reymond). Toute modification passe par une pull request vers la branche `dev`, testée automatiquement avant d'être fusionnée. Trois versions jalonnent le projet : v1.0.0 (socle Docker et intégration continue), v1.1.0 (dashboard complet), v1.2.0 (IA intégrée au dashboard) et v1.2.1, la version rendue.
 
 ### 1.4 Plan du rapport
 
