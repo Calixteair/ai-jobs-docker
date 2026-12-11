@@ -10,6 +10,7 @@ venv
 .ruff_cache
 .coverage
 htmlcov
+coverage.xml
 report.xml
 .env
 .env.*

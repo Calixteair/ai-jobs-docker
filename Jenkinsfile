@@ -64,7 +64,11 @@ pipeline {
             sh 'make test'
           }
           post {
-            always { junit 'report.xml' }
+            always {
+              junit 'report.xml'
+              // Couverture : pourcentage dans le log, rapport détaillé gardé avec le build
+              archiveArtifacts artifacts: 'coverage.xml', allowEmptyArchive: true
+            }
           }
         }
 
