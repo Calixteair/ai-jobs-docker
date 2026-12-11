@@ -76,7 +76,7 @@ Comment livrer une application d'analyse faite de plusieurs services (une interf
 
 ### 1.3 Organisation de l'équipe
 
-Le travail a été découpé en trois zones : données et base (@OutSar), application et dashboard (@mhmargaux), conteneurisation, intégration continue et déploiement (@Calixteair). Toute modification passe par une pull request vers la branche `dev`, testée automatiquement avant d'être fusionnée. Trois versions jalonnent le projet : v1.0.0 (socle Docker et intégration continue), v1.1.0 (dashboard complet) et v1.2.0, la version rendue.
+Le travail a été découpé en trois zones : données et base (Sarra Jerbi), application et dashboard (Margaux Henry), conteneurisation, intégration continue, déploiement et IA (Calixte Reymond). Toute modification passe par une pull request vers la branche `dev`, testée automatiquement avant d'être fusionnée. Trois versions jalonnent le projet : v1.0.0 (socle Docker et intégration continue), v1.1.0 (dashboard complet) et v1.2.0, la version rendue.
 
 ### 1.4 Plan du rapport
 
@@ -119,9 +119,7 @@ Les problèmes sont sur le fond :
 
 ### 2.4 Limites
 
-Ces constats indiquent un jeu de données **pédagogique, vraisemblablement généré** : salaires plafonnés artificiellement, années d'expérience sans lien avec le niveau ni le salaire (corrélation de 0,08). Nos résultats décrivent donc ce jeu de données, pas le marché réel, et le dashboard l'affiche dès la page d'accueil.
-
-> [À compléter par @OutSar]
+Ces constats indiquent un jeu de données **pédagogique, vraisemblablement généré** : salaires plafonnés artificiellement, années d'expérience sans lien avec le niveau ni le salaire (corrélation de 0,08). Nos résultats décrivent donc ce jeu de données, pas le marché réel, et le dashboard l'affiche dès la page d'accueil. Toute analyse dans le temps doit aussi raisonner en proportions, jamais en nombre d'offres, à cause du déséquilibre entre 2025 et 2026.
 
 ---
 
@@ -232,7 +230,7 @@ Les types sont choisis d'après les valeurs réelles : `CHAR(9)` pour l'identifi
 
 Cinq requêtes de référence (salaire par métier, par pays, par niveau, répartition du télétravail, top des compétences) ont été écrites et validées avant le code de l'application, dans `database/requetes/`. La médiane y est calculée par fonctions de fenêtre (`ROW_NUMBER()` et `COUNT(*) OVER`), avec la même définition que pandas ; elle est identique à pandas sur les 43 groupes testés.
 
-> [À compléter par @OutSar]
+**Stockage des compétences.** La colonne `required_skills` (`Python|SQL|Cloud`) n'est pas gardée telle quelle : chaque compétence distincte devient une ligne de `skills`, chaque couple offre–compétence une ligne de `job_skills`, et la colonne est retirée de `jobs` pour n'avoir qu'une source de vérité. La clé primaire composée `(job_id, skill_id)` interdit de compter deux fois une compétence pour une même offre, et le top des compétences devient une simple jointure suivie d'un `GROUP BY`.
 
 ---
 
@@ -273,8 +271,9 @@ L'import est entièrement automatique : `cleaning.py` produit trois CSV (`jobs`,
 - Le nettoyage tourne **dans l'image de la base**, à sa construction : l'image est autonome, la même sert en local, en CI, en ligne et sous Kubernetes.
 - Le **mode strict de MySQL 8** arrête l'import à la moindre valeur invalide : la base reste « unhealthy » et l'application ne démarre pas sur des données fausses. Résultat vérifié : 1 500 offres, 93 compétences, 9 428 liaisons, 0 avertissement.
 - Les scripts sont **rejouables** (ils vident les tables avant de les remplir), ce qui permet de les réappliquer sur une base existante (section 8.2).
+- Les CSV nettoyés ne sont pas versionnés : l'image les régénère à chaque build à partir du CSV brut, avec le même script qu'en local.
 
-> [À compléter par @OutSar]
+L'import est vérifié à chaque build par les tests d'intégration : contenu identique ligne à ligne au nettoyage pandas, aucune liaison orpheline ni en double, agrégats MySQL égaux aux agrégats pandas.
 
 ---
 
@@ -360,7 +359,7 @@ L'image pèse 674 Mo, surtout à cause de pandas, Plotly et Streamlit (Dockerfil
 
 ### 7.2 Image de la base
 
-L'image de la base part de `mysql:8.4`, épinglée, et se construit **en deux étapes** : une image Python nettoie le CSV, puis l'image MySQL ne récupère que le résultat, sans Python ni pandas. Données et scripts sont dans l'image plutôt que montés depuis le dépôt, car c'est elle qui est déployée en ligne. Deux outils inutiles qui portaient des failles critiques (MySQL Shell et `gosu`) ont été supprimés, et le conteneur tourne sous l'utilisateur `mysql`.
+L'image de la base part de `mysql:8.4`, épinglée, et se construit **en deux étapes** : une image Python nettoie le CSV, puis l'image MySQL ne récupère que le résultat, sans Python ni pandas. Données et scripts sont dans l'image plutôt que montés depuis le dépôt, car c'est elle qui est déployée en ligne. Deux outils inutiles qui portaient des failles critiques (MySQL Shell et `gosu`) ont été supprimés, et le conteneur tourne sous l'utilisateur `mysql`. Compose lui passe les variables prévues par l'image officielle, lues dans `.env` : `MYSQL_DATABASE`, `MYSQL_USER`, `MYSQL_PASSWORD` et `MYSQL_ROOT_PASSWORD`.
 
 ### 7.3 Image de la gateway
 
@@ -692,7 +691,17 @@ La plupart de ces difficultés viennent du fonctionnement de Streamlit, qui rée
 
 ### 11.3 Données
 
-> [À compléter par @OutSar : difficultés rencontrées sur l'exploration, le nettoyage et l'import]
+| Problème | Cause | Solution |
+|---|---|---|
+| Top des compétences faussé (`SQL` compté 452 fois pour 422 offres) | 119 offres répètent une même compétence | Dédoublonnage de chaque liste avant l'import |
+| Compétences comme `CI/CD` coupées en deux | Le `/` apparaît aussi à l'intérieur de certains libellés | Découpage uniquement sur `\|` |
+| Années d'expérience inexploitables | Sans lien avec le niveau ni avec le salaire (corrélation de 0,08) | Filtres et graphiques fondés sur `experience_level` seul |
+| 82 offres « Global » sans pays, dont 18 marquées `On-site` | Offres sans localisation dans le dataset | Gardées comme catégorie à part dans les graphiques par pays, sans correction inventée |
+| Une anomalie d'une future version du CSV pourrait passer inaperçue | Le nettoyage s'appuie sur des règles observées sur ce fichier | Garde-fous dans `cleaning.py` : le nettoyage s'arrête si une règle est violée |
+
+*Tableau 16 — Difficultés de la partie données.*
+
+Le plus délicat n'a pas été technique : il fallait décider quoi ne pas corriger. Supprimer les salaires au-dessus de la fourchette ou fusionner des libellés proches aurait rendu les données plus « propres », mais au prix de choix arbitraires que rien dans le dataset ne justifiait.
 
 ---
 
@@ -706,6 +715,8 @@ Le principal enseignement, côté conteneurisation, est qu'un conteneur « déma
 
 Côté application, le choix le plus utile a été de laisser tous les calculs à MySQL et de séparer l'interface du reste du code. Chaque requête a pu être vérifiée contre un calcul indépendant en pandas, et chaque phrase d'interprétation est recalculée à partir des données filtrées plutôt qu'écrite à l'avance : le dashboard ne peut pas afficher un texte qui contredit ses propres graphiques.
 
+Côté données, mesurer avant de nettoyer a évité les corrections arbitraires : chaque décision part d'un constat chiffré et tracé, et le script s'arrête plutôt que de deviner face à une anomalie nouvelle.
+
 ### 12.2 Améliorations possibles
 
 - Déployer la production Kubernetes automatiquement, comme la production Compose.
@@ -714,8 +725,7 @@ Côté application, le choix le plus utile a été de laisser tous les calculs �
 - Surveiller le modèle de secours de l'IA et mesurer la qualité de ses réponses sur des questions de référence.
 - Ajouter une analyse dans le temps à partir de `posting_period`, en proportions et non en nombre d'offres, à cause du déséquilibre entre 2025 et 2026.
 - Tester l'affichage dans un vrai navigateur (thème sombre, écran étroit), aujourd'hui vérifié à la main.
-
-> [À compléter par @OutSar : bilan et pistes de sa partie]
+- Confronter les résultats à des offres réelles : ce dataset, vraisemblablement généré, ne décrit pas le marché.
 
 ---
 
