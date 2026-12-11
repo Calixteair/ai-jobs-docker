@@ -56,7 +56,15 @@ cp .env.example .env          # valeurs par défaut prêtes à l'emploi, aucune 
 docker compose up --build
 ```
 
+Depuis le ZIP du rendu, remplacer les deux premières lignes par la décompression de l'archive puis `cd` dans le
+dossier obtenu.
+
 Ouvrir **http://localhost:8501**.
+
+> **Tout tourne sur votre machine.** Les trois images sont construites en local, la base est importée depuis le CSV
+> du dépôt et l'IA utilise le conteneur `ollama` local. Aucun serveur de l'équipe n'est contacté : seuls Docker Hub,
+> PyPI et le registre de modèles Ollama le sont au premier build, et OpenRouter uniquement si vous mettez une clé
+> dans `.env`. Les environnements en ligne ([§7](#7-environnements-en-ligne)) sont à part et facultatifs.
 
 La commande reste au premier plan et affiche les logs : `Ctrl+C` arrête la stack (données conservées).
 Pour la lancer en arrière-plan : `docker compose up --build -d`.
@@ -402,7 +410,8 @@ make k8s-down     # supprime le cluster et ses données
 
 | Version | Contenu |
 |---|---|
-| **v1.2.0** (rendu) | **IA intégrée au dashboard** : filtre en langage naturel, « Ce qu'il faut retenir », comparaison au marché, « Expliquer ce graphique », questions libres ; choix du modèle (Ollama, secours OpenRouter) et origine de chaque réponse ; limite de coût OpenRouter. **Tests** : preuves T1 à T8, reconstruction T8 et test IA de bout en bout dans la CI. **Kubernetes** : Job d'import idempotent, tests de résilience et de persistance. README revu après un essai à blanc. |
+| **v1.2.1** (rendu) | Correctifs : « Expliquer ce graphique » reçoit toutes les lignes tracées par le graphique ; fins de ligne LF forcées (un clone sous Windows cassait le conteneur de la base). Rapport PDF (`rapport/Rapport_Projet_Docker_4A.pdf`) et documentation détaillée : [`docs/CICD.md`](docs/CICD.md), [`docs/IA.md`](docs/IA.md), [`docs/KUBERNETES.md`](docs/KUBERNETES.md). |
+| **v1.2.0** | **IA intégrée au dashboard** : filtre en langage naturel, « Ce qu'il faut retenir », comparaison au marché, « Expliquer ce graphique », questions libres ; choix du modèle (Ollama, secours OpenRouter) et origine de chaque réponse ; limite de coût OpenRouter. **Tests** : preuves T1 à T8, reconstruction T8 et test IA de bout en bout dans la CI. **Kubernetes** : Job d'import idempotent, tests de résilience et de persistance. README revu après un essai à blanc. |
 | **v1.1.0** | Dashboard complet (filtres, indicateurs, 5 graphiques, 2 analyses, cache, gestion des erreurs), import de la base au démarrage et requêtes SQL, gateway LLM en production (`qwen2.5:7b`), seconde production Kubernetes. |
 | **v1.0.0** | Socle Docker : Dockerfile de l'application, Compose complet (application + MySQL), CI Jenkins (tests, smoke T1 à T5, scans), déploiement signé du staging et de la production. |
 
