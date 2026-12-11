@@ -56,7 +56,15 @@ cp .env.example .env          # valeurs par défaut prêtes à l'emploi, aucune 
 docker compose up --build
 ```
 
+Depuis le ZIP du rendu, remplacer les deux premières lignes par la décompression de l'archive puis `cd` dans le
+dossier obtenu.
+
 Ouvrir **http://localhost:8501**.
+
+> **Tout tourne sur votre machine.** Les trois images sont construites en local, la base est importée depuis le CSV
+> du dépôt et l'IA utilise le conteneur `ollama` local. Aucun serveur de l'équipe n'est contacté : seuls Docker Hub,
+> PyPI et le registre de modèles Ollama le sont au premier build, et OpenRouter uniquement si vous mettez une clé
+> dans `.env`. Les environnements en ligne ([§7](#7-environnements-en-ligne)) sont à part et facultatifs.
 
 La commande reste au premier plan et affiche les logs : `Ctrl+C` arrête la stack (données conservées).
 Pour la lancer en arrière-plan : `docker compose up --build -d`.
